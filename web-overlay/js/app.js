@@ -11,11 +11,18 @@
   const Nav = CAMPUS === 'jiayu' ? window.CampusNavJiayu : window.CampusNav;
   const Geo = window.CampusGeo;
   const Follow = window.CampusFollow;
-  if (!D || !Nav || !Geo || !Follow) {
+  const Voice = window.CampusVoice;
+  if (!D || !Nav || !Geo || !Follow || !Voice) {
     document.body.insertAdjacentHTML('afterbegin', '<div class="noscript">地图数据未能加载，请刷新页面后重试。</div>');
     return;
   }
   document.body.dataset.campus = CAMPUS;
+  const guideReminders = Voice.createReminderController({
+    onChange: () => {
+      if (state && state.navActive && state.live.tracker) renderNavPanel();
+    }
+  });
+  let guideDirector = null;
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -160,6 +167,44 @@
     window.clearTimeout(liveTimer);
     els.liveRegion.textContent = '';
     liveTimer = window.setTimeout(() => { els.liveRegion.textContent = message; }, 40);
+  }
+
+  /* 语音与震动提醒：提醒内容由 CampusVoice 规划，这里只负责时机与界面状态。 */
+  function firstGuideStep(route, index = 0) {
+    if (!route || !Array.isArray(route.steps)) return null;
+    for (let cursor = Math.max(0, index); cursor < route.steps.length; cursor += 1) {
+      const step = route.steps[cursor];
+      if (!step || ['depart', 'finish'].includes(step.type) || !step.title) continue;
+      return step;
+    }
+    return null;
+  }
+
+  function guideToggleMarkup() {
+    const view = guideReminders.describe();
+    const label = view.muted ? '恢复提醒' : '静音提醒';
+    return `<button type="button" class="live-guide${view.muted ? ' is-muted' : ''}${view.available ? '' : ' is-unavailable'}" id="liveGuideToggle" data-live-action="toggle-guide" aria-pressed="${view.disabled ? 'false' : (view.muted ? 'false' : 'true')}" aria-label="${label}" title="${esc(view.note)}"${view.disabled ? ' disabled' : ''}>${icon(view.icon)}<span class="live-guide__text"><strong>${esc(view.label)}</strong><small>${esc(view.note)}</small></span></button>`;
+  }
+
+  function announceGuideCues(cues) {
+    if (!cues || !cues.length) return;
+    // 同一次定位可能同时触发“接近目的地”和“下一路口”；只播最后、最具体的一条，避免互相打断。
+    guideReminders.announce(cues[cues.length - 1]);
+  }
+
+  function toggleGuideReminders() {
+    const available = guideReminders.capabilities();
+    if (!available.voice && !available.vibration) return;
+    const nowMuted = guideReminders.toggleMuted();
+    renderNavPanel();
+    if (nowMuted) {
+      setLive('语音与震动提醒已静音，本次设置会保存在此设备。');
+    } else {
+      guideReminders.announce({ kind: 'info', text: '提醒已开启。', pattern: [40] });
+      setLive('提醒已开启。');
+    }
+    const toggle = $('#liveGuideToggle', els.navPanel);
+    if (toggle && !toggle.disabled) toggle.focus({ preventScroll: true });
   }
 
   function formatDistance(meters) {
@@ -1851,6 +1896,9 @@
     const route = state.route;
     if (!state.navActive || !route || !route.fromCurrentLocation || state.fromMode !== 'location'
       || state.location.status !== 'located' || !state.location.point) return false;
+    // 实时跟随使用底部 HUD，收起定位卡片，避免在手机上盖住当前指引。
+    state.locationCollapsed = true;
+    updateLocationUi();
     live.point = { x: state.location.point.x, y: state.location.point.y };
     live.accuracy = state.location.accuracy;
     live.raw = state.location.raw ? { ...state.location.raw } : null;
@@ -1865,6 +1913,7 @@
     live.result = live.tracker.snapshot();
     live.status = live.result.quality === 'weak' ? 'weak' : 'following';
     state.navIndex = clamp(live.result.stepIndex, 0, Math.max(0, route.steps.length - 1));
+    guideDirector = Voice.createReminderDirector(route, { index: state.navIndex, preAnnounceNext: true });
     renderNavPanel();
     renderRouteLayer();
     renderPins();
@@ -1872,6 +1921,7 @@
     updateFollowMapUi();
     recenterLiveView({ resetZoom: true });
     startLiveWatch();
+    guideReminders.announce(Voice.startCue(PLACE.get(state.toId).title, firstGuideStep(route, state.navIndex)));
     setLive(`实时跟随已开启，正从你的位置前往${PLACE.get(state.toId).title}。`);
     return true;
   }
@@ -1889,6 +1939,7 @@
     updateFollowMapUi();
     recenterLiveView();
     startLiveWatch();
+    guideReminders.announce(Voice.resumeCue(firstGuideStep(state.route, state.navIndex) || currentStep()));
     setLive('继续实时跟随，蓝点会随着你的位置更新。');
   }
 
@@ -1898,6 +1949,7 @@
     detachLiveWatch();
     live.status = 'paused';
     live.errorText = '';
+    guideReminders.stop();
     renderNavPanel();
     renderLocationLayer();
     updateFollowMapUi();
@@ -1906,6 +1958,8 @@
 
   function fallbackToManual() {
     if (!state.navActive) return;
+    guideReminders.stop();
+    guideDirector = null;
     detachLiveWatch();
     state.live = blankLive();
     state.navIndex = clamp(state.navIndex, 0, Math.max(0, (state.route ? state.route.steps.length : 1) - 1));
@@ -1933,10 +1987,10 @@
     renderLocationLayer();
     recenterLiveView();
     updateFollowMapUi();
-    if (navigator.vibrate) {
-      try { navigator.vibrate(80); } catch (caught) { /* 不支持震动时静音提示 */ }
-    }
-    setLive(`已到达${PLACE.get(state.toId).title}附近，实时跟随结束。可以点击完成导航。`);
+    const destination = PLACE.get(state.toId).title;
+    guideDirector = null;
+    guideReminders.announce(Voice.arrivedCue(destination));
+    setLive(`已到达${destination}附近，实时跟随结束。可以点击完成导航。`);
   }
 
   function rerouteLive() {
@@ -1944,6 +1998,7 @@
     if (!state.navActive || !live.tracker || !live.point) return;
     live.status = 'rerouting';
     live.errorText = '';
+    guideReminders.stop();
     renderNavPanel();
     updateFollowMapUi();
     setLive('检测到你偏离了原路线，正在从当前位置重新规划。');
@@ -1973,6 +2028,7 @@
       live.nearNotified = false;
       live.status = live.result.quality === 'weak' ? 'weak' : 'following';
       live.errorText = '';
+      guideDirector = Voice.createReminderDirector(nextRoute, { index: 0, preAnnounceNext: true });
       syncEndpointLabels();
       updateEndpointHighlights();
       renderPins();
@@ -1984,8 +2040,10 @@
       renderLocationLayer();
       recenterLiveView();
       updateFollowMapUi();
+      guideReminders.announce(Voice.reroutedCue(firstGuideStep(nextRoute, 0)));
       setLive('已从当前位置重新规划路线，继续实时跟随。');
     } catch (caught) {
+      guideDirector = null;
       live.status = 'error';
       live.code = 'POSITION_UNAVAILABLE';
       live.errorText = '暂时无法从当前位置重新规划路线。你仍可按步骤手动继续。';
@@ -2060,9 +2118,13 @@
     if (result.near && !live.nearNotified) {
       live.nearNotified = true;
       setLive(`已接近${PLACE.get(state.toId).title}，请留意终点。`);
-      if (navigator.vibrate) {
-        try { navigator.vibrate(55); } catch (caught) { /* 忽略震动失败 */ }
-      }
+    }
+    if (guideDirector) {
+      const cues = guideDirector.evaluate(result, {
+        stepIndex: state.navIndex,
+        destination: PLACE.get(state.toId).title
+      });
+      announceGuideCues(cues);
     }
     renderLocationLayer();
     renderNavPanel();
@@ -2073,6 +2135,8 @@
   async function acquireLiveFromHere() {
     const live = state.live;
     if (!state.navActive || !state.route) return;
+    guideReminders.stop();
+    guideDirector = null;
     live.status = 'acquiring';
     live.errorText = '';
     live.code = '';
@@ -2115,6 +2179,7 @@
     live.startedAt = Date.now();
     live.lastFixAt = Date.now();
     state.fromMode = 'location';
+    state.locationCollapsed = true;
     state.location = {
       ...blankLocation(),
       status: 'located',
@@ -2144,6 +2209,7 @@
     live.nearNotified = false;
     live.cameraFollow = true;
     live.cameraPausedByUser = false;
+    guideDirector = Voice.createReminderDirector(state.route, { index: 0, preAnnounceNext: true });
     renderNavPanel();
     renderRouteLayer();
     renderPins();
@@ -2151,6 +2217,7 @@
     updateFollowMapUi();
     recenterLiveView({ resetZoom: true });
     startLiveWatch();
+    guideReminders.announce(Voice.startCue(PLACE.get(state.toId).title, firstGuideStep(state.route, 0)));
     setLive(`实时跟随已开启，已从你的位置重新规划到${PLACE.get(state.toId).title}。`);
   }
 
@@ -2201,6 +2268,8 @@
 
   function endNavigationState() {
     window.clearTimeout(navRefitTimer);
+    guideReminders.stop();
+    guideDirector = null;
     detachLiveWatch();
     if (state.live.watching || state.live.tracker) state.live = blankLive();
     updateFollowMapUi();
@@ -2312,7 +2381,7 @@
     let markup = `<div class="nav-top"><div class="nav-brand"><span class="nav-brand__mark" aria-hidden="true">${icon('route')}</span><div class="nav-brand__text"><span class="nav-brand__name">首义行</span><span class="nav-brand__sub">实时跟随</span></div></div><button type="button" class="nav-exit" id="navExitBtn">${icon('close')}<span>退出导航</span></button></div>`;
     markup += `<div class="live-hud live-hud--${stateClass}"><div class="live-hud__head"><span class="live-hud__signal"><i aria-hidden="true"></i>${esc(liveStatusLabel(live.status))}</span><span class="live-hud__accuracy">${esc(accuracyText)}</span>${reroutes}</div>`
       + `<div class="live-hud__metrics"><div class="live-hud__metric"><span>${isArrived ? '已到达终点附近' : '距离终点'}</span><strong>${isArrived ? '到达' : esc(formatDistance(remaining))}</strong><small>${esc(isArrived ? '本次实时跟随结束' : liveEtaText(result))}</small></div><div class="live-hud__metric"><span>路线进度</span><strong>${percent}%</strong><small>第 ${index + 1} / ${total} 步</small></div></div>`
-      + `<div class="live-hud__meter" role="progressbar" aria-label="实时路线进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div><p class="live-hud__hint">${icon('info')}<span>${esc(liveHintText(live))}</span></p></div>`;
+      + `<div class="live-hud__meter" role="progressbar" aria-label="实时路线进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div><p class="live-hud__hint">${icon('info')}<span>${esc(liveHintText(live))}</span></p>${isArrived ? '' : guideToggleMarkup()}</div>`;
     markup += `<div class="nav-step nav-step--live"><div class="${arrowClass}"${arrowStyle} aria-hidden="true">${icon(mainIcon)}</div><div class="nav-instruction"><span class="nav-eyebrow">${esc(eyebrow)}</span><h2>${esc(step.title)}</h2><p class="nav-detail">${esc(stepDetail(step))}</p></div>${nextCard}<div class="live-actions">${primary}${secondary}</div></div>`;
     els.navPanel.classList.remove('has-live-cta');
     els.navPanel.innerHTML = markup;
@@ -2382,6 +2451,8 @@
   function enterNavigation(stepIndex = 0) {
     if (!state.route || state.route.samePlace || state.error || !state.route.steps || !state.route.steps.length) return;
     closePopover(false);
+    guideReminders.stop();
+    guideDirector = null;
     detachLiveWatch();
     state.live = blankLive();
     state.navActive = true;
@@ -2697,7 +2768,8 @@
       const liveButton = event.target.closest('[data-live-action]');
       if (liveButton) {
         const action = liveButton.getAttribute('data-live-action');
-        if (action === 'pause') pauseLiveFollowing();
+        if (action === 'toggle-guide') toggleGuideReminders();
+        else if (action === 'pause') pauseLiveFollowing();
         else if (action === 'resume') startLiveFollowing();
         else if (action === 'fallback') fallbackToManual();
         return;

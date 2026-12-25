@@ -335,10 +335,10 @@ def inject_bridge():
 
 
 def install_native_sources():
-    """Install the updater plugin, MainActivity, manifest permissions and FileProvider path."""
+    """Install updater, voice and location permissions, plus the FileProvider path."""
     package = ANDROID / "app" / "src" / "main" / "java" / "com" / "myuoccjgc" / "shouyixing"
     package.mkdir(parents=True, exist_ok=True)
-    for name in ("MainActivity.java", "AppUpdaterPlugin.java"):
+    for name in ("MainActivity.java", "AppUpdaterPlugin.java", "VoiceGuidePlugin.java"):
         shutil.copyfile(ROOT / "native" / name, package / name)
 
     manifest = ANDROID / "app" / "src" / "main" / "AndroidManifest.xml"
@@ -363,16 +363,32 @@ def install_native_sources():
                 anchor + f'\n    <uses-permission android:name="android.permission.{permission}" />',
                 1,
             )
+    # navigator.vibrate() in the WebView needs the normal VIBRATE permission.
+    if 'android.permission.VIBRATE' not in text:
+        text = text.replace(
+            anchor,
+            anchor + '\n    <uses-permission android:name="android.permission.VIBRATE" />',
+            1,
+        )
     if "<queries>" not in text:
         queries = '''    <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/vnd.android.package-archive" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
 '''
         text = text.replace("    <application", queries + "    <application", 1)
+    elif "android.intent.action.TTS_SERVICE" not in text:
+        text = text.replace(
+            "    </queries>",
+            '        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>',
+            1,
+        )
     manifest.write_text(text, encoding="utf-8")
 
     paths = RES / "xml" / "file_paths.xml"

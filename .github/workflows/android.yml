@@ -86,7 +86,9 @@ jobs:
           cp -r web-overlay/. www/
           test -f www/js/updater.js
           test -f www/update.css
+          test -f www/js/voice-guide.js
           grep -q 'js/updater.js' www/index.html
+          grep -q 'js/voice-guide.js' www/index.html
           ls -lh www www/js
 
       - name: Add Android platform, updater plugin and 首义行 branding
@@ -95,11 +97,14 @@ jobs:
           python3 tools/configure-android.py
           npx cap sync android
           grep -q 'AppUpdaterPlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
+          grep -q 'VoiceGuidePlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
           grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml
           grep -q 'ACCESS_COARSE_LOCATION' android/app/src/main/AndroidManifest.xml
           grep -q 'ACCESS_FINE_LOCATION' android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.VIBRATE' android/app/src/main/AndroidManifest.xml
           test -f android/app/src/main/assets/public/js/updater.js
           test -f android/app/src/main/assets/public/js/geolocation.js
+          test -f android/app/src/main/assets/public/js/voice-guide.js
           test -f android/app/src/main/assets/public/location.css
 
       - name: Prepare release keystore
@@ -166,6 +171,17 @@ jobs:
 
             武昌 / 嘉鱼双校区校园步行导航 + 图书馆、嘉鱼教学楼室内导览。室外地图与路线可离线使用。
 
+            ### v1.5.0 · 语音＋震动提醒，把每一步“说”给你听
+
+            - **实时跟随专属提醒**：开启实时跟随并保持地图在前台后，默认使用手机系统语音播报当前指引，同时在转弯、接近下一路口、偏航重算、改道、接近目的地和到达时给出不同节奏的短震。
+            - **提前预告**：距下一步约 15 米时播报前方提示；自动进入新步骤时播报新指令，同一路口只提醒一次。弱定位保护期间不播报转弯或误报重算。
+            - **随时静音**：跟随面板中的「语音＋震动」开关可一键静音，立即停止播报与震动；偏好只保存在本机，下次打开仍记得。暂停、切回手动、退出、到达或关闭页面后停止提醒。
+            - **设备能力自动适配**：安卓使用系统自带 TextToSpeech 引擎，不集成第三方语音 SDK、不请求录音权限；没有中文语音包时仍可使用震动与屏幕指引。实际音色、音量和震动效果由手机系统设置决定；提醒不保证后台或锁屏播放。
+
+            ### v1.4.1 · 补全嘉鱼右侧东侧沿街楼
+
+            东侧沿街楼北段、中北段、中南段、南段现在各自是独立地点：可在地图上点选、搜索、设为起终点并规划路线。几何审计、实时跟随、室内导览等既有功能保持不变。
+
             ### v1.4.0 · 校门、入口和接驳段做了一次几何校准
 
             - **校准建筑入口**：原先部分地点图钉直接取在建筑轮廓内部，导航接驳会先穿过本楼再连上路网。新版按“沿通往路网的方向，从建筑外轮廓向外退到最近的临路墙外点”推算入口位置，再接入现有步行路网。嘉鱼校区 26 个地点图钉全部移出了各自建筑轮廓；武昌校区 25 个地点图钉位于轮廓外，学校大门保留原有门口接驳方式。
@@ -190,7 +206,7 @@ jobs:
 
             从 v1.1.0 起，应用启动时会自动检查 GitHub Release；发现新版后可以直接在应用内下载并校验 SHA-256，再交给安卓系统安装器覆盖安装。
 
-            > 已安装 v1.1.0 或更高版本的用户可直接在应用内更新到 v1.4.0。从 v1.0.0 Debug 测试版升级时，首次请先卸载旧版，再安装本版一次；自 v1.1.0 起使用固定的发布签名。
+            > 已安装 v1.1.0 或更高版本的用户可直接在应用内更新到 v1.5.0。从 v1.0.0 Debug 测试版升级时，首次请先卸载旧版，再安装本版一次；自 v1.1.0 起使用固定的发布签名。
 
             ### 下载安装
 
