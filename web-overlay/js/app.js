@@ -12,7 +12,8 @@
   const Geo = window.CampusGeo;
   const Follow = window.CampusFollow;
   const Voice = window.CampusVoice;
-  if (!D || !Nav || !Geo || !Follow || !Voice) {
+  const Compass = window.CampusCompass;
+  if (!D || !Nav || !Geo || !Follow || !Voice || !Compass) {
     document.body.insertAdjacentHTML('afterbegin', '<div class="noscript">地图数据未能加载，请刷新页面后重试。</div>');
     return;
   }
@@ -75,6 +76,9 @@
     popover: $('#poiPopover'),
     tooltip: $('#mapTooltip'),
     liveRegion: $('#liveRegion'),
+    mapCompass: $('.map-compass'),
+    headingBtn: $('#headingFollowBtn'),
+    headingBtnLabel: $('#headingFollowBtnLabel'),
     pickerDialog: $('#pickerDialog'),
     pickerTitle: $('#pickerTitle'),
     pickerCloseBtn: $('#pickerCloseBtn'),
@@ -126,7 +130,9 @@
     pickerQuery: '',
     pickerOpener: null,
     drag: null,
-    live: blankLive()
+    live: blankLive(),
+    rotation: 0,
+    orientation: blankOrientation()
   };
 
   let liveTimer = null;
@@ -136,8 +142,17 @@
   let flowOffset = 0;
   let navRefitTimer = null;
   let tooltipPlaceId = null;
+  let orientationSession = 0;
+  let orientationTracker = null;
+  let orientationCleanup = null;
+  let orientationHealthTimer = null;
+  let rotationRaf = null;
+  let rotationLastTs = 0;
   const LIVE_VIEW_STATUSES = ['following', 'weak', 'rerouting', 'paused', 'arrived'];
   const LIVE_ACTIVE_STATUSES = ['following', 'weak', 'rerouting'];
+  const ORIENTATION_WAIT_MS = 2200;
+  const ORIENTATION_HEALTH_MS = 450;
+  const ROTATION_SMOOTH_MS = 110;
 
   /* ------------------------------------------------------------------ */
   /* 小工具                                                              */
@@ -233,6 +248,13 @@
     };
   }
 
+  function blankOrientation() {
+    return {
+      enabled: false, status: 'off', gesturePaused: false, heading: null, accuracyDeg: null,
+      source: '', error: '', startedAt: 0
+    };
+  }
+
   /* ------------------------------------------------------------------ */
   /* 几何与视口                                                          */
   /* ------------------------------------------------------------------ */
@@ -298,6 +320,42 @@
     return Number.isFinite(result) && result > 0 ? result : 1;
   }
 
+  function currentRotation() {
+    return Number.isFinite(state.rotation) ? state.rotation : 0;
+  }
+
+  function rotateVector(dx, dy, degrees) {
+    const radians = degrees * Math.PI / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return { x: dx * cos - dy * sin, y: dx * sin + dy * cos };
+  }
+
+  function cameraCenter() {
+    return { x: state.view.x + state.view.w / 2, y: state.view.y + state.view.h / 2 };
+  }
+
+  // 将自适应边框按当前地图旋转角投影到屏幕坐标，给 fit 系列函数使用。
+  function projectedBoxSize(width, height) {
+    const radians = currentRotation() * Math.PI / 180;
+    const cos = Math.abs(Math.cos(radians));
+    const sin = Math.abs(Math.sin(radians));
+    return { width: width * cos + height * sin, height: width * sin + height * cos };
+  }
+
+  // 已知地图中心对应的屏幕位置，求相机中心。旋转后“上方”也跟着旋转，不能直接减屏幕坐标。
+  function anchoredCamera(worldX, worldY, screenX, screenY, targetScale) {
+    const offset = rotateVector(screenX - state.pane.w / 2, screenY - state.pane.h / 2, -currentRotation());
+    return { x: worldX - offset.x / targetScale, y: worldY - offset.y / targetScale };
+  }
+
+  // x/y 是地点在“正北朝上”世界里的坐标；整个地图转 θ 时，标记要反向转 −θ 才能保持文字朝上。
+  function uprightMarkerTransform(x, y, k = 1 / scale()) {
+    const rotation = currentRotation();
+    const turn = Math.abs(rotation) > 0.001 ? `rotate(${fmt(-rotation, 2)}) ` : '';
+    return `translate(${fmt(x)} ${fmt(y)}) ${turn}scale(${fmt(k, 4)})`;
+  }
+
   function allPadding() {
     return NARROW_QUERY.matches
       ? { top: 88, right: 22, bottom: 58, left: 22 }
@@ -328,14 +386,16 @@
     const availableH = Math.max(60, state.pane.h - padding.top - padding.bottom);
     const boxW = Math.max(10, box.maxX - box.minX);
     const boxH = Math.max(10, box.maxY - box.minY);
-    const targetScale = clamp(Math.min(availableW / boxW, availableH / boxH), minScale(), maxScale());
+    const projected = projectedBoxSize(boxW, boxH);
+    const targetScale = clamp(Math.min(availableW / projected.width, availableH / projected.height), minScale(), maxScale());
     const viewW = state.pane.w / targetScale;
     const viewH = state.pane.h / targetScale;
     const centerX = (box.minX + box.maxX) / 2;
     const centerY = (box.minY + box.maxY) / 2;
+    const camera = anchoredCamera(centerX, centerY, padding.left + availableW / 2, padding.top + availableH / 2, targetScale);
     state.view = {
-      x: centerX - (padding.left + availableW / 2) / targetScale,
-      y: centerY - (padding.top + availableH / 2) / targetScale,
+      x: camera.x - viewW / 2,
+      y: camera.y - viewH / 2,
       w: viewW,
       h: viewH
     };
@@ -399,7 +459,8 @@
     if (points.length === 1 || (boxW < 0.4 && boxH < 0.4)) {
       targetScale = clamp(Math.max(baseScale() * 1.65, 1.15), minScale(), maxScale());
     } else {
-      targetScale = clamp(Math.min(areaW / Math.max(18, boxW), areaH / Math.max(18, boxH)), minScale(), maxScale());
+      const projected = projectedBoxSize(Math.max(18, boxW), Math.max(18, boxH));
+      targetScale = clamp(Math.min(areaW / projected.width, areaH / projected.height), minScale(), maxScale());
     }
     const viewW = state.pane.w / targetScale;
     const viewH = state.pane.h / targetScale;
@@ -407,9 +468,10 @@
     const areaCenterY = topPad + areaH / 2;
     const worldCenterX = (box.minX + box.maxX) / 2;
     const worldCenterY = (box.minY + box.maxY) / 2;
+    const camera = anchoredCamera(worldCenterX, worldCenterY, areaCenterX, areaCenterY, targetScale);
     state.view = {
-      x: worldCenterX - areaCenterX / targetScale,
-      y: worldCenterY - areaCenterY / targetScale,
+      x: camera.x - viewW / 2,
+      y: camera.y - viewH / 2,
       w: viewW,
       h: viewH
     };
@@ -556,6 +618,8 @@
     }
 
     let markup = `<defs>${defs.join('')}</defs>`;
+    // 除 defs 外的地图与标记都放在可整体旋转的组内；朝向跟随只改变这个组的旋转和相机。
+    markup += `<g id="mapViewport">`;
     markup += `<g class="map-base" aria-hidden="true">`;
     markup += `<rect class="map-bg" x="${fmt(bgX)}" y="${fmt(bgY)}" width="${fmt(bgW)}" height="${fmt(bgH)}"/>`;
     markup += `<rect class="map-dots" x="${fmt(bgX)}" y="${fmt(bgY)}" width="${fmt(bgW)}" height="${fmt(bgH)}" fill="url(#mapDots)"/>`;
@@ -660,6 +724,7 @@
     markup += `</g>`;
     markup += `<g class="map-labels" aria-hidden="true">${labelsMarkup}</g>`;
     markup += `<g id="routeLayer"></g><g id="markerLayer"></g><g id="pinLayer"></g><g id="locationLayer"></g>`;
+    markup += `</g>`;
     els.svg.innerHTML = markup;
   }
 
@@ -670,7 +735,7 @@
     markerLayer.innerHTML = D.places.map((place) => {
       const category = CATEGORY.get(place.category);
       const label = `${place.title}，${category ? category.label : '校园地点'}，点击查看地点操作`;
-      return `<g class="poi-marker poi-cat-${esc(place.category)}" data-place-id="${esc(place.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})"><circle class="poi-halo" r="12.5"/><circle class="poi-dot" r="4.4"/><circle class="poi-hit" r="17"/></g>`;
+      return `<g class="poi-marker poi-cat-${esc(place.category)}" data-place-id="${esc(place.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="${uprightMarkerTransform(place.pin[0], place.pin[1], k)}"><circle class="poi-halo" r="12.5"/><circle class="poi-dot" r="4.4"/><circle class="poi-hit" r="17"/></g>`;
     }).join('');
   }
 
@@ -722,7 +787,7 @@
       ? `起点兼终点：${place.title}，点击查看地点操作`
       : `${isStart ? '起点' : '终点'}：${place.title}，点击查看地点操作`;
     const k = 1 / scale();
-    return `<g class="${classes}" data-place-id="${esc(place.id)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})"><circle class="pin-pulse" r="15"/><circle class="pin-marker-bg" r="12.5"/><text class="pin-letter" text-anchor="middle" y="4.2">${letter}</text><g class="pin-tag" transform="translate(0 -56)"><rect class="pin-tag-shadow" x="${-tagWidth / 2}" y="2.5" width="${tagWidth}" height="25" rx="9"/><rect class="pin-tag-bg" x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="25" rx="9"/><circle class="pin-tag-dot" cx="${-tagWidth / 2 + 11.5}" cy="12.5" r="2.5"/><text class="pin-tag-text" x="${-tagWidth / 2 + 19}" y="16.2">${esc(label.text)}</text></g></g>`;
+    return `<g class="${classes}" data-place-id="${esc(place.id)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="${uprightMarkerTransform(place.pin[0], place.pin[1], k)}"><circle class="pin-pulse" r="15"/><circle class="pin-marker-bg" r="12.5"/><text class="pin-letter" text-anchor="middle" y="4.2">${letter}</text><g class="pin-tag" transform="translate(0 -56)"><rect class="pin-tag-shadow" x="${-tagWidth / 2}" y="2.5" width="${tagWidth}" height="25" rx="9"/><rect class="pin-tag-bg" x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="25" rx="9"/><circle class="pin-tag-dot" cx="${-tagWidth / 2 + 11.5}" cy="12.5" r="2.5"/><text class="pin-tag-text" x="${-tagWidth / 2 + 19}" y="16.2">${esc(label.text)}</text></g></g>`;
   }
 
   function renderPins() {
@@ -758,6 +823,13 @@
     return state.location.point;
   }
 
+  function displayLocationHeading() {
+    const orientation = state.orientation;
+    if (orientation.enabled && Number.isFinite(orientation.heading)) return orientation.heading;
+    if (state.live.status !== 'off' && Number.isFinite(state.live.heading)) return state.live.heading;
+    return null;
+  }
+
   function renderLocationLayer() {
     if (!els.locationLayer) return;
     if (!state.location.point || (state.location.status !== 'located' && state.location.status !== 'locating')) {
@@ -775,13 +847,13 @@
     const rawAccuracy = Number(isLive && live.accuracy != null ? live.accuracy : state.location.accuracy);
     const accuracyMetres = Number.isFinite(rawAccuracy) && rawAccuracy > 0 ? rawAccuracy : 12;
     const accuracyRadius = clamp(accuracyMetres, 4, 260);
-    const heading = Number(isLive ? live.heading : state.location.heading);
+    const heading = displayLocationHeading();
     const headingMarkup = Number.isFinite(heading) && isLive
-      ? `<g class="my-location-heading" transform="rotate(${fmt(heading, 1)})"><path d="M0 -25 L8 -8 L0 -12 L-8 -8 Z"/></g>`
+      ? `<g class="my-location-heading" data-location-heading="${fmt(heading, 2)}" transform="rotate(${fmt(Compass.normalizeHeading(heading + currentRotation()) || 0, 1)})"><path d="M0 -25 L8 -8 L0 -12 L-8 -8 Z"/></g>`
       : '';
     const pos = `translate(${fmt(point.x)} ${fmt(point.y)})`;
     els.locationLayer.innerHTML = `<g class="my-location-accuracy" transform="${pos}" aria-hidden="true"><circle class="my-location-accuracy__fill" r="${fmt(accuracyRadius)}"/><circle class="my-location-accuracy__ring" r="${fmt(accuracyRadius)}"/></g>`
-      + `<g class="my-location-marker${usingAsOrigin ? ' is-origin' : ''}${state.location.status === 'locating' ? ' is-locating' : ''}${isLive ? ' is-live is-live--' + esc(live.status) : ''}" data-location-marker aria-hidden="true" transform="${pos} scale(${fmt(k, 4)})">`
+      + `<g class="my-location-marker${usingAsOrigin ? ' is-origin' : ''}${state.location.status === 'locating' ? ' is-locating' : ''}${isLive ? ' is-live is-live--' + esc(live.status) : ''}" data-location-marker aria-hidden="true" transform="${uprightMarkerTransform(point.x, point.y, k)}">`
       + `${headingMarkup}<circle class="my-location-pulse" r="13"/><circle class="my-location-halo" r="12.5"/><circle class="my-location-dot" r="7.2"/><circle class="my-location-core" r="2.7"/>`
       + `<g class="my-location-tag" transform="translate(0 -38)"><rect x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="24" rx="9"/><circle cx="${-tagWidth / 2 + 12}" cy="12" r="2.6"/><text x="${-tagWidth / 2 + 19}" y="16">${esc(label)}</text></g></g>`;
   }
@@ -794,7 +866,15 @@
     if (!point) return;
     const k = 1 / currentScale;
     $$('.my-location-marker', els.locationLayer).forEach((marker) => {
-      marker.setAttribute('transform', `translate(${fmt(point.x)} ${fmt(point.y)}) scale(${fmt(k, 4)})`);
+      marker.setAttribute('transform', uprightMarkerTransform(point.x, point.y, k));
+    });
+    const displayedHeading = displayLocationHeading();
+    $$('.my-location-heading[data-location-heading]', els.locationLayer).forEach((arrow) => {
+      const heading = displayedHeading;
+      if (Number.isFinite(heading)) {
+        arrow.setAttribute('data-location-heading', fmt(heading, 2));
+        arrow.setAttribute('transform', `rotate(${fmt(Compass.normalizeHeading(heading + currentRotation()) || 0, 1)})`);
+      }
     });
   }
 
@@ -901,20 +981,32 @@
     els.svg.setAttribute('viewBox', `${fmt(state.view.x, 2)} ${fmt(state.view.y, 2)} ${fmt(state.view.w, 2)} ${fmt(state.view.h, 2)}`);
     const currentScale = scale();
     if (!Number.isFinite(currentScale) || currentScale <= 0) return;
+    const rotation = currentRotation();
+    const center = cameraCenter();
+    if (els.viewport) {
+      els.viewport.setAttribute('transform', Math.abs(rotation) > 0.001
+        ? `rotate(${fmt(rotation, 3)} ${fmt(center.x, 2)} ${fmt(center.y, 2)})`
+        : '');
+    }
+    els.svg.classList.toggle('is-rotated', Math.abs(rotation) > 0.25);
+    if (els.mapCompass) {
+      els.mapCompass.style.transform = Math.abs(rotation) > 0.01 ? `rotate(${fmt(rotation, 1)}deg)` : '';
+      els.mapCompass.title = Math.abs(rotation) > 0.25 ? '红针始终指向地理北方，地图正在跟随手机朝向' : '地图上方为北';
+    }
     els.svg.dataset.labelTier = currentScale < 0.38 ? 'far' : (currentScale < 0.65 ? 'mid' : 'full');
     const k = 1 / currentScale;
     $$('.poi-marker', els.svg).forEach((marker) => {
       const place = PLACE.get(marker.getAttribute('data-place-id'));
-      if (place) marker.setAttribute('transform', `translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})`);
+      if (place) marker.setAttribute('transform', uprightMarkerTransform(place.pin[0], place.pin[1], k));
     });
     $$('.pin-group', els.svg).forEach((pin) => {
       const place = PLACE.get(pin.getAttribute('data-place-id'));
-      if (place) pin.setAttribute('transform', `translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})`);
+      if (place) pin.setAttribute('transform', uprightMarkerTransform(place.pin[0], place.pin[1], k));
     });
     $$('.map-label', els.svg).forEach((label) => {
       const x = Number(label.getAttribute('data-label-x'));
       const y = Number(label.getAttribute('data-label-y'));
-      label.setAttribute('transform', `translate(${fmt(x)} ${fmt(y)}) scale(${fmt(k, 4)})`);
+      label.setAttribute('transform', uprightMarkerTransform(x, y, k));
     });
     styleRoutePaths();
     styleRoadLabels();
@@ -1760,9 +1852,10 @@
       : (Number.isFinite(options.scale) ? options.scale : current);
     const targetScale = clamp(desired, minScale(), maxScale());
     const area = liveVisibleArea();
+    const camera = anchoredCamera(point.x, point.y, area.centerX, area.centerY, targetScale);
     state.view = {
-      x: point.x - area.centerX / targetScale,
-      y: point.y - area.centerY / targetScale,
+      x: camera.x - state.pane.w / targetScale / 2,
+      y: camera.y - state.pane.h / targetScale / 2,
       w: state.pane.w / targetScale,
       h: state.pane.h / targetScale
     };
@@ -1795,12 +1888,371 @@
   }
 
   function suspendLiveCamera() {
+    suspendOrientationFollow();
     const live = state.live;
     if (!liveCameraCanFollow()) return;
     live.cameraFollow = false;
     live.cameraPausedByUser = true;
     updateFollowMapUi();
     setLive('已暂停地图自动跟随，蓝点和进度仍会更新。点击“回到我的位置”可重新居中。');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 手机朝向跟随：指南针 / 方向传感器 → 地图旋转                    */
+  /* ------------------------------------------------------------------ */
+
+  function orientationFailureMessage(code) {
+    if (code === 'denied') return '没有获得方向传感器权限。地图已保持北朝上，仍可继续导航。';
+    if (code === 'unsupported') return '这台设备或浏览器无法读取手机朝向。地图已保持北朝上，仍可继续导航。';
+    return '方向传感器暂时不可用。地图已保持北朝上，仍可继续导航。';
+  }
+
+  function classifyOrientationError(error) {
+    const code = String((error && (error.code || error.message)) || '').toLowerCase();
+    if (/denied|permission|not_authorized/.test(code)) return 'denied';
+    if (/unavailable|unsupported|not_implemented|sensor/.test(code)) return 'unsupported';
+    return 'error';
+  }
+
+  function syncHeadingButton() {
+    const button = els.headingBtn;
+    if (!button) return;
+    const o = state.orientation;
+    const enabled = Boolean(state.navActive && o.enabled);
+    const paused = enabled && o.gesturePaused;
+    let label = '朝向跟随';
+    let note = '开启朝向跟随：地图随手机方向旋转，手机前方保持在屏幕上方';
+    if (enabled) {
+      if (paused) {
+        label = '继续朝向跟随';
+        note = '朝向跟随已暂停。点此继续让地图随手机朝向转动';
+      } else if (o.status === 'requesting' || o.status === 'waiting') {
+        label = '读取方向…';
+        note = '正在读取手机方向传感器。点此可取消并保持北朝上';
+      } else if (o.status === 'active') {
+        label = '跟随朝向';
+        note = '朝向跟随已开启：手机前方朝上。再点一次切回北朝上';
+      } else if (o.status === 'weak') {
+        label = '方向信号弱';
+        note = '方向精度不足，地图暂时冻结。可远离强磁场后继续，或再点一次切回北朝上';
+      } else if (o.status === 'stale') {
+        label = '方向已暂停';
+        note = '一段时间没有收到方向变化，地图暂时停止旋转。再点一次可切回北朝上';
+      }
+    } else if (o.status === 'denied') {
+      label = '未授权方向';
+      note = `${o.error || orientationFailureMessage('denied')} 点此重试`;
+    } else if (o.status === 'unsupported') {
+      label = '无方向传感器';
+      note = `${o.error || orientationFailureMessage('unsupported')} 点此重试`;
+    } else if (o.status === 'error') {
+      label = '方向暂不可用';
+      note = `${o.error || orientationFailureMessage('error')} 点此重试`;
+    }
+    button.disabled = false;
+    button.classList.toggle('is-active', enabled && !paused && ['active', 'weak', 'stale'].includes(o.status));
+    button.classList.toggle('is-weak', enabled && !paused && ['weak', 'stale'].includes(o.status));
+    button.classList.toggle('is-paused', paused);
+    button.classList.toggle('is-error', !enabled && ['denied', 'unsupported', 'error'].includes(o.status));
+    button.classList.toggle('is-loading', enabled && ['requesting', 'waiting'].includes(o.status));
+    button.setAttribute('aria-pressed', enabled && !paused ? 'true' : 'false');
+    button.setAttribute('aria-busy', enabled && ['requesting', 'waiting'].includes(o.status) ? 'true' : 'false');
+    button.dataset.orientationStatus = enabled ? o.status : (o.status === 'off' ? 'off' : o.status);
+    if (els.headingBtnLabel) els.headingBtnLabel.textContent = label;
+    button.title = note;
+    button.setAttribute('aria-label', note);
+  }
+
+  function stopOrientationResources() {
+    orientationSession += 1;
+    if (orientationHealthTimer) {
+      window.clearInterval(orientationHealthTimer);
+      orientationHealthTimer = null;
+    }
+    if (orientationCleanup) {
+      const cleanup = orientationCleanup;
+      orientationCleanup = null;
+      try { cleanup(); } catch (caught) { /* 插件或浏览器已释放 */ }
+    }
+    orientationTracker = null;
+  }
+
+  function failOrientation(code) {
+    stopOrientationResources();
+    const o = state.orientation;
+    o.enabled = false;
+    o.gesturePaused = false;
+    o.status = code;
+    o.heading = null;
+    o.accuracyDeg = null;
+    o.error = orientationFailureMessage(code);
+    syncHeadingButton();
+    scheduleRotationFrame();
+    setLive(o.error);
+  }
+
+  function disableHeadingFollow(message) {
+    stopOrientationResources();
+    state.orientation = blankOrientation();
+    syncHeadingButton();
+    scheduleRotationFrame();
+    if (message) setLive(message);
+  }
+
+  function clearOrientationForNavigation() {
+    stopOrientationResources();
+    if (rotationRaf) {
+      window.cancelAnimationFrame(rotationRaf);
+      rotationRaf = null;
+    }
+    rotationLastTs = 0;
+    state.rotation = 0;
+    state.orientation = blankOrientation();
+    syncHeadingButton();
+    if (els.viewport) applyView();
+  }
+
+  function applyOrientationSnapshot(snapshot) {
+    const o = state.orientation;
+    if (!o.enabled || !snapshot || !snapshot.samples) return;
+    const previous = o.status;
+    o.status = snapshot.state;
+    o.heading = snapshot.heading;
+    o.accuracyDeg = snapshot.accuracyDeg;
+    if (previous !== o.status) {
+      if ((previous === 'requesting' || previous === 'waiting') && o.status === 'active') {
+        setLive('朝向跟随已开启：地图会随手机方向转动，手机前方保持在屏幕上方。');
+      } else if (o.status === 'weak') {
+        setLive('方向信号较弱，地图暂时不转动。请将手机朝前握持，远离强磁场后再试。');
+      } else if (o.status === 'stale') {
+        setLive('一段时间没有收到方向变化，地图暂时停止转动。请检查方向传感器后继续行走。');
+      } else if (o.status === 'active' && (previous === 'weak' || previous === 'stale')) {
+        setLive('方向信号已恢复，地图继续随手机朝向转动。');
+      }
+      syncHeadingButton();
+    }
+    if (o.status === 'active' && Number.isFinite(o.heading)) scheduleRotationFrame();
+  }
+
+  function onOrientationSample(token, sample) {
+    if (token !== orientationSession || !state.orientation.enabled || !orientationTracker) return;
+    const numericAccuracy = Number(sample && sample.accuracyDeg);
+    const snapshot = orientationTracker.push({
+      heading: sample ? sample.heading : null,
+      accuracyDeg: Number.isFinite(numericAccuracy) && numericAccuracy >= 0 ? numericAccuracy : null,
+      usable: Boolean(sample) && sample.usable !== false
+    }, Date.now());
+    applyOrientationSnapshot(snapshot);
+  }
+
+  function beginOrientationWaiting(token) {
+    if (token !== orientationSession) return;
+    const o = state.orientation;
+    if (!o.enabled) return;
+    if (o.status === 'requesting') {
+      o.status = 'waiting';
+      o.startedAt = Date.now();
+    }
+    if (orientationHealthTimer) window.clearInterval(orientationHealthTimer);
+    orientationHealthTimer = window.setInterval(() => {
+      if (token !== orientationSession) return;
+      const current = state.orientation;
+      if (!current.enabled || !orientationTracker) return;
+      if (current.status === 'waiting' && Date.now() - current.startedAt > ORIENTATION_WAIT_MS) {
+        failOrientation('unsupported');
+        return;
+      }
+      const snapshot = orientationTracker.peek(Date.now());
+      if (snapshot.samples) applyOrientationSnapshot(snapshot);
+    }, ORIENTATION_HEALTH_MS);
+    syncHeadingButton();
+  }
+
+  async function startOrientationDriver(token) {
+    const o = state.orientation;
+    const capacitor = window.Capacitor;
+    const native = Boolean(capacitor && typeof capacitor.isNativePlatform === 'function' && capacitor.isNativePlatform());
+    const plugin = native && capacitor.Plugins ? capacitor.Plugins.OrientationGuide : null;
+    if (native) {
+      if (!plugin || typeof plugin.addListener !== 'function' || typeof plugin.start !== 'function') {
+        failOrientation('unsupported');
+        return;
+      }
+      let listener = null;
+      try {
+        listener = await plugin.addListener('heading', (sample) => onOrientationSample(token, sample));
+        if (token !== orientationSession) {
+          if (listener && typeof listener.remove === 'function') listener.remove();
+          return;
+        }
+        orientationCleanup = () => {
+          try { if (listener && typeof listener.remove === 'function') listener.remove(); } catch (caught) { /* 已释放 */ }
+          try { if (typeof plugin.stop === 'function') Promise.resolve(plugin.stop()).catch(() => {}); } catch (caught) { /* 已释放 */ }
+        };
+        await plugin.start();
+        if (token !== orientationSession) {
+          const cleanup = orientationCleanup;
+          orientationCleanup = null;
+          if (cleanup) cleanup();
+          return;
+        }
+        o.source = 'native';
+        beginOrientationWaiting(token);
+      } catch (error) {
+        if (token !== orientationSession) return;
+        failOrientation(classifyOrientationError(error));
+      }
+      return;
+    }
+
+    const DeviceOrientation = window.DeviceOrientationEvent;
+    if (typeof DeviceOrientation === 'undefined') {
+      failOrientation('unsupported');
+      return;
+    }
+    if (typeof DeviceOrientation.requestPermission === 'function') {
+      let permission;
+      try {
+        permission = await DeviceOrientation.requestPermission();
+      } catch (error) {
+        if (token !== orientationSession) return;
+        failOrientation('denied');
+        return;
+      }
+      if (token !== orientationSession) return;
+      if (permission !== 'granted') {
+        failOrientation('denied');
+        return;
+      }
+    }
+    const onAbsolute = (event) => {
+      if (token !== orientationSession) return;
+      const sample = Compass.fromDeviceOrientation(event, { absoluteEvent: true });
+      if (sample) onOrientationSample(token, sample);
+    };
+    const onOrientation = (event) => {
+      if (token !== orientationSession) return;
+      const sample = Compass.fromDeviceOrientation(event, { absoluteEvent: event.type === 'deviceorientationabsolute' });
+      if (sample) onOrientationSample(token, sample);
+    };
+    window.addEventListener('deviceorientationabsolute', onAbsolute);
+    window.addEventListener('deviceorientation', onOrientation);
+    orientationCleanup = () => {
+      window.removeEventListener('deviceorientationabsolute', onAbsolute);
+      window.removeEventListener('deviceorientation', onOrientation);
+    };
+    o.source = 'web';
+    beginOrientationWaiting(token);
+  }
+
+  function enableHeadingFollow() {
+    if (!state.navActive) return;
+    stopOrientationResources();
+    state.orientation = blankOrientation();
+    const o = state.orientation;
+    o.enabled = true;
+    o.status = 'requesting';
+    o.startedAt = Date.now();
+    orientationTracker = Compass.createHeadingTracker({ now: () => Date.now() });
+    const token = orientationSession;
+    syncHeadingButton();
+    setLive('正在请求手机方向传感器。开启后地图会随你面向的方向旋转。');
+    startOrientationDriver(token).catch((error) => {
+      if (token === orientationSession && state.orientation.enabled) failOrientation(classifyOrientationError(error));
+    });
+  }
+
+  function toggleHeadingFollow() {
+    if (!state.navActive) return;
+    const o = state.orientation;
+    if (o.enabled) {
+      if (o.gesturePaused) {
+        o.gesturePaused = false;
+        syncHeadingButton();
+        scheduleRotationFrame();
+        setLive('已继续朝向跟随，地图会随手机方向转动。');
+      } else {
+        disableHeadingFollow('已切换为北朝上视角，地图恢复固定方向。');
+      }
+      return;
+    }
+    enableHeadingFollow();
+  }
+
+  function suspendOrientationFollow() {
+    const o = state.orientation;
+    if (!o.enabled || o.gesturePaused) return;
+    o.gesturePaused = true;
+    syncHeadingButton();
+  }
+
+  function resumeOrientationFollow() {
+    const o = state.orientation;
+    if (!o.enabled || !o.gesturePaused) return;
+    o.gesturePaused = false;
+    syncHeadingButton();
+    scheduleRotationFrame();
+  }
+
+  // 北朝上时，行走箭头沿用原有方向；朝向朝上时，改为“路线方向相对手机朝向”的夹角。
+  function liveGuidanceBearing(step) {
+    const stepBearing = Number(step && step.bearing);
+    const o = state.orientation;
+    if (o.enabled && Number.isFinite(o.heading) && Number.isFinite(stepBearing)) {
+      return Compass.normalizeHeading(stepBearing - o.heading);
+    }
+    if (Number.isFinite(state.live.heading)) return state.live.heading;
+    return Number.isFinite(stepBearing) ? stepBearing : null;
+  }
+
+  function updateLiveGuidanceArrow() {
+    const arrow = $('.nav-arrow--turn[data-live-bearing]', els.navPanel);
+    if (!arrow) return;
+    const stepBearing = Number(arrow.getAttribute('data-live-bearing'));
+    if (!Number.isFinite(stepBearing)) return;
+    const bearing = liveGuidanceBearing({ bearing: stepBearing });
+    if (Number.isFinite(bearing)) arrow.style.setProperty('--bearing', `${fmt(bearing, 1)}deg`);
+  }
+
+  function scheduleRotationFrame() {
+    if (rotationRaf || !state.navActive) return;
+    rotationLastTs = 0;
+    rotationRaf = window.requestAnimationFrame(tickMapRotation);
+  }
+
+  function tickMapRotation(timestamp) {
+    rotationRaf = null;
+    if (!state.navActive) {
+      rotationLastTs = 0;
+      return;
+    }
+    const o = state.orientation;
+    updateLiveGuidanceArrow();
+    if (state.live.point && state.location.point) updateLocationView();
+    let target = 0;
+    if (o.enabled) {
+      if (o.gesturePaused) return;
+      if (o.status === 'active' && Number.isFinite(o.heading)) target = Compass.rotationForHeading(o.heading);
+      else if (o.status === 'weak' || o.status === 'stale') return;
+      else target = 0;
+    }
+    const current = currentRotation();
+    const delta = rotationLastTs ? clamp(timestamp - rotationLastTs, 8, 64) : 16.67;
+    rotationLastTs = timestamp;
+    const alpha = REDUCED.matches ? 1 : (1 - Math.exp(-delta / ROTATION_SMOOTH_MS));
+    let next = Compass.approachRotation(current, target, alpha);
+    if (Math.abs(Compass.shortestDelta(next, target)) < 0.06) next = target;
+    const changed = Math.abs(Compass.shortestDelta(current, next)) > 0.0005;
+    if (changed) {
+      state.rotation = next;
+      if (liveCameraCanFollow()) recenterLiveView();
+      else applyView();
+    }
+    if (Math.abs(Compass.shortestDelta(state.rotation, target)) > 0.06) {
+      rotationRaf = window.requestAnimationFrame(tickMapRotation);
+    } else {
+      rotationLastTs = 0;
+    }
   }
 
   function detachLiveWatch() {
@@ -2274,6 +2726,7 @@
     if (state.live.watching || state.live.tracker) state.live = blankLive();
     updateFollowMapUi();
     state.navActive = false;
+    clearOrientationForNavigation();
     state.navIndex = 0;
     state.drag = null;
     els.app.classList.remove('is-navigating');
@@ -2354,8 +2807,9 @@
       ? 'nav-arrow nav-arrow--depart'
       : (step.type === 'finish' || step.type === 'arrive' ? 'nav-arrow nav-arrow--finish' : 'nav-arrow nav-arrow--turn');
     const mainIcon = step.type === 'depart' || step.type === 'finish' ? 'flag' : (step.type === 'arrive' ? 'pin' : 'up');
-    const arrowStyle = step.type === 'walk' && Number.isFinite(Number(live.heading) || Number(step.bearing))
-      ? ` style="--bearing:${fmt(Number.isFinite(Number(live.heading)) ? Number(live.heading) : Number(step.bearing), 1)}deg"`
+    const turnBearing = step.type === 'walk' ? liveGuidanceBearing(step) : null;
+    const arrowStyle = Number.isFinite(turnBearing)
+      ? ` data-live-bearing="${fmt(Number(step.bearing) || 0, 1)}" style="--bearing:${fmt(turnBearing, 1)}deg"`
       : '';
     const eyebrow = isArrived ? '抵达目的地' : ({ depart: '准备出发', arrive: '即将到达', finish: '抵达目的地' }[step.type] || '实时跟随 · 沿途前行');
     let nextCard;
@@ -2455,6 +2909,7 @@
     guideDirector = null;
     detachLiveWatch();
     state.live = blankLive();
+    clearOrientationForNavigation();
     state.navActive = true;
     state.navIndex = clamp(stepIndex, 0, state.route.steps.length - 1);
     state.expanded = false;
@@ -2506,6 +2961,7 @@
       startY: event.clientY,
       viewX: state.view.x,
       viewY: state.view.y,
+      rotation: currentRotation(),
       moved: false
     };
     try { els.svg.setPointerCapture(event.pointerId); } catch (caught) { /* 忽略不支持的指针 */ }
@@ -2517,16 +2973,24 @@
       const dx = event.clientX - state.drag.startX;
       const dy = event.clientY - state.drag.startY;
       if (!state.drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      if (!state.drag.moved) {
+        // 停住此刻仍在过渡的旋转，再从当前的相机位置开始拖，避免一上手就跳一下。
+        suspendLiveCamera();
+        state.drag.viewX = state.view.x;
+        state.drag.viewY = state.view.y;
+        state.drag.rotation = currentRotation();
+      }
       state.drag.moved = true;
       els.mapWrap.classList.add('is-dragging');
       hideTooltip();
       closePopover(false);
       const wrapRect = els.mapWrap.getBoundingClientRect();
-      state.view.x = state.drag.viewX - dx * (state.view.w / Math.max(1, wrapRect.width));
-      state.view.y = state.drag.viewY - dy * (state.view.h / Math.max(1, wrapRect.height));
+      const unit = state.view.w / Math.max(1, wrapRect.width);
+      const worldShift = rotateVector(-dx * unit, -dy * unit, -Number(state.drag.rotation || 0));
+      state.view.x = state.drag.viewX + worldShift.x;
+      state.view.y = state.drag.viewY + worldShift.y;
       state.viewMode = 'free';
       applyView();
-      suspendLiveCamera();
       return;
     }
     const hit = svgTargetPlace(event.target);
@@ -2558,13 +3022,17 @@
     const currentScale = scale();
     const targetScale = clamp(currentScale * Math.exp(-delta * 0.0015), minScale(), maxScale());
     if (Math.abs(targetScale - currentScale) < 0.0001) return;
-    const worldX = state.view.x + (pointerX / Math.max(1, wrapRect.width)) * state.view.w;
-    const worldY = state.view.y + (pointerY / Math.max(1, wrapRect.height)) * state.view.h;
+    // 旋转后的指针位置要逆旋转回地图世界坐标，缩放时鼠标下的地点才能保持不动。
+    const offset = rotateVector(pointerX - state.pane.w / 2, pointerY - state.pane.h / 2, -currentRotation());
+    const camera = cameraCenter();
+    const worldX = camera.x + offset.x / currentScale;
+    const worldY = camera.y + offset.y / currentScale;
     const nextW = state.pane.w / targetScale;
     const nextH = state.pane.h / targetScale;
+    const nextCamera = anchoredCamera(worldX, worldY, pointerX, pointerY, targetScale);
     state.view = {
-      x: worldX - (pointerX / Math.max(1, wrapRect.width)) * nextW,
-      y: worldY - (pointerY / Math.max(1, wrapRect.height)) * nextH,
+      x: nextCamera.x - nextW / 2,
+      y: nextCamera.y - nextH / 2,
       w: nextW,
       h: nextH
     };
@@ -2600,6 +3068,7 @@
     });
     els.startNavBtn.addEventListener('click', () => enterNavigation(0));
     if (els.locateBtn) els.locateBtn.addEventListener('click', locateMe);
+    if (els.headingBtn) els.headingBtn.addEventListener('click', toggleHeadingFollow);
     if (els.locationPanel) {
       els.locationPanel.addEventListener('click', (event) => {
         if (event.target.closest('#locationClearBtn')) {
@@ -2741,6 +3210,7 @@
     els.fitBtn.addEventListener('click', () => {
       hideTooltip();
       if (state.navActive) {
+        resumeOrientationFollow();
         if (state.live.point && LIVE_VIEW_STATUSES.includes(state.live.status)) {
           state.live.cameraFollow = true;
           state.live.cameraPausedByUser = false;
@@ -2793,6 +3263,7 @@
         if (!LIVE_VIEW_STATUSES.includes(state.live.status)) return;
         state.live.cameraFollow = true;
         state.live.cameraPausedByUser = false;
+        resumeOrientationFollow();
         updateFollowMapUi();
         recenterLiveView();
         updateFollowMapUi();
@@ -2860,6 +3331,7 @@
     applyCampusCopy();
     buildModeTabs();
     buildMapBase();
+    els.viewport = $('#mapViewport');
     els.routeLayer = $('#routeLayer');
     els.markerLayer = $('#markerLayer');
     els.locationLayer = $('#locationLayer');

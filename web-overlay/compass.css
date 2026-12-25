@@ -1,0 +1,130 @@
+/* ============================================================
+   首义行 · 朝向跟随（罗盘视角）
+   仅在导航中出现：北朝上 ⇄ 手机前方朝上
+   ============================================================ */
+
+/* 右上角控制列：地点标记(75) / 室内导航(110) / 定位我(145) / 朝向跟随(180) */
+
+.map-toggle.map-toggle--heading {
+  display: none;
+  top: 180px;
+  gap: 5px;
+  padding: 0 11px 0 9px;
+  color: var(--loc-deep, #1e5d73);
+  background: rgba(249, 252, 247, 0.94);
+  border-color: var(--loc-line, rgba(44, 120, 145, 0.24));
+  font-weight: 650;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.app.is-navigating .map-toggle.map-toggle--heading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-toggle--heading .icon {
+  font-size: 14px;
+  stroke-width: 1.8;
+}
+
+.map-toggle.map-toggle--heading:hover {
+  color: #fffdf5;
+  background: var(--loc-deep, #1e5d73);
+  border-color: var(--loc-deep, #1e5d73);
+}
+
+.map-toggle--heading:focus-visible {
+  outline: 2px solid #1e5d73;
+  outline-offset: 3px;
+}
+
+/* 正在跟随：实底蓝绿，表示地图正随手机转动 */
+.map-toggle.map-toggle--heading.is-active {
+  color: #fffdf5;
+  background: var(--loc-deep, #1e5d73);
+  border-color: var(--loc-deep, #1e5d73);
+  box-shadow: 0 6px 16px rgba(30, 93, 115, 0.25);
+}
+
+.map-toggle.map-toggle--heading.is-active .icon {
+  color: #bfe5ea;
+}
+
+/* 磁干扰 / 一段时间没有读数：琥珀色，地图暂停转动 */
+.map-toggle.map-toggle--heading.is-weak {
+  color: #fffaf0;
+  background: #996621;
+  border-color: #996621;
+  box-shadow: 0 6px 16px rgba(113, 73, 17, 0.22);
+}
+
+.map-toggle.map-toggle--heading.is-weak .icon {
+  color: #ffe3ae;
+}
+
+/* 用户拖动地图 / 缩放后暂停：浅底虚线，点一下可继续 */
+.map-toggle.map-toggle--heading.is-paused {
+  color: var(--loc-deep, #1e5d73);
+  background: rgba(244, 250, 247, 0.96);
+  border-color: rgba(44, 120, 145, 0.4);
+  border-style: dashed;
+  box-shadow: none;
+}
+
+/* 无传感器 / 未授权：暖橙提示，点一下重试 */
+.map-toggle.map-toggle--heading.is-error {
+  color: #8b471e;
+  background: #fff4e5;
+  border-color: rgba(182, 100, 42, 0.4);
+}
+
+.map-toggle.map-toggle--heading.is-error .icon {
+  color: #b6642a;
+}
+
+.map-toggle--heading.is-loading .icon {
+  animation: heading-seek 1.35s linear infinite;
+}
+
+@keyframes heading-seek {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* 旋转由 SVG 层的 transform 属性驱动；罗盘和定位箭头也由脚本同步。 */
+svg#campusMap.is-rotated {
+  cursor: grab;
+}
+
+svg#campusMap.is-rotated .map-compass {
+  color: #173d34;
+}
+
+@media (max-width: 980px) {
+  .map-toggle.map-toggle--heading {
+    top: 176px;
+    right: 13px;
+  }
+}
+
+@media (max-width: 360px) {
+  .map-toggle.map-toggle--heading {
+    right: 10px;
+    padding-right: 9px;
+    padding-left: 8px;
+    font-size: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-toggle--heading.is-loading .icon {
+    animation: none;
+    opacity: 0.65;
+  }
+}

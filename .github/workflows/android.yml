@@ -89,10 +89,14 @@ jobs:
           test -f www/js/voice-guide.js
           test -f www/app-ui.css
           test -f www/js/app-ui.js
+          test -f www/compass.css
+          test -f www/js/compass.js
           grep -q 'js/updater.js' www/index.html
           grep -q 'js/voice-guide.js' www/index.html
           grep -q 'app-ui.css' www/index.html
           grep -q 'js/app-ui.js' www/index.html
+          grep -q 'compass.css' www/index.html
+          grep -q 'js/compass.js' www/index.html
           ls -lh www www/js
 
       - name: Add Android platform, updater plugin and 首义行 branding
@@ -102,6 +106,8 @@ jobs:
           npx cap sync android
           grep -q 'AppUpdaterPlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
           grep -q 'VoiceGuidePlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
+          grep -q 'OrientationGuidePlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
+          test -f android/app/src/main/java/com/myuoccjgc/shouyixing/OrientationGuidePlugin.java
           grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml
           grep -q 'ACCESS_COARSE_LOCATION' android/app/src/main/AndroidManifest.xml
           grep -q 'ACCESS_FINE_LOCATION' android/app/src/main/AndroidManifest.xml
@@ -112,6 +118,8 @@ jobs:
           test -f android/app/src/main/assets/public/location.css
           test -f android/app/src/main/assets/public/app-ui.css
           test -f android/app/src/main/assets/public/js/app-ui.js
+          test -f android/app/src/main/assets/public/compass.css
+          test -f android/app/src/main/assets/public/js/compass.js
 
       - name: Prepare release keystore
         env:

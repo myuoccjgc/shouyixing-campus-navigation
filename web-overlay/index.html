@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#173d34">
-<meta name="app-version" content="1.6.0">
+<meta name="app-version" content="1.7.0">
   <meta name="description" content="首义行：武昌首义学院武昌、嘉鱼双校区校园导航。用我的位置查看附近地点、从当前位置出发，比较距离、时间与林荫，并体验图书馆与教学楼示意室内导航。">
   <title>首义行 · 武昌校区校园步行导览</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="follow.css">
   <link rel="stylesheet" href="update.css">
   <link rel="stylesheet" href="app-ui.css">
+  <link rel="stylesheet" href="compass.css">
 </head>
 <body>
   <!-- 线性图标库 -->
@@ -244,7 +245,7 @@
             <button class="me-row" id="meAboutBtn" type="button" aria-haspopup="dialog">
               <span class="me-row__icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
               <span class="me-row__text"><strong>关于与数据来源</strong><small>看看地图是怎么来的，或检查更新</small></span>
-              <span class="me-row__version" id="meVersion">v1.6.0</span>
+              <span class="me-row__version" id="meVersion">v1.7.0</span>
               <svg class="icon me-row__chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
             </button>
           </div>
@@ -294,6 +295,10 @@
 
         <button class="map-toggle map-toggle--locate" id="locateBtn" type="button" aria-pressed="false" title="用手机定位查看我在哪、附近有哪些地点">
           <svg class="icon" aria-hidden="true"><use href="#i-locate"></use></svg><span>定位我</span>
+        </button>
+
+        <button class="map-toggle map-toggle--heading" id="headingFollowBtn" type="button" aria-pressed="false" aria-busy="false" aria-label="开启朝向跟随：地图随手机方向旋转，手机前方保持在屏幕上方" title="开启朝向跟随：地图随手机方向旋转，手机前方保持在屏幕上方">
+          <svg class="icon" aria-hidden="true"><use href="#i-compass"></use></svg><span id="headingFollowBtnLabel">朝向跟随</span>
         </button>
 
         <div class="map-legend" aria-label="地图图例">
@@ -415,7 +420,7 @@
             </ul>
           </section>
         </div>
-<p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.6.0</span> · 在首义，慢慢走。</p>
+<p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.7.0</span> · 在首义，慢慢走。</p>
       </div>
       <div class="about__body" data-campus-only="jiayu">
         <p class="about__lead">「首义行」是一份为武昌首义学院嘉鱼校区制作的<strong>非官方步行导览</strong>。它想帮你把两点之间的距离，走得从容一点。</p>
@@ -445,7 +450,7 @@
             </ul>
           </section>
         </div>
-<p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.6.0</span> · 在嘉鱼，慢慢走。</p>
+<p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.7.0</span> · 在嘉鱼，慢慢走。</p>
       </div>
     </div>
   </dialog>
@@ -467,6 +472,7 @@
   <script src="js/indoor.js"></script>
   <script src="js/geolocation.js"></script>
   <script src="js/follow.js"></script>
+  <script src="js/compass.js"></script>
   <script src="js/voice-guide.js"></script>
   <script src="js/app.js"></script>
   <script src="js/app-ui.js"></script>

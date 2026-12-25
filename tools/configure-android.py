@@ -338,7 +338,7 @@ def install_native_sources():
     """Install updater, voice and location permissions, plus the FileProvider path."""
     package = ANDROID / "app" / "src" / "main" / "java" / "com" / "myuoccjgc" / "shouyixing"
     package.mkdir(parents=True, exist_ok=True)
-    for name in ("MainActivity.java", "AppUpdaterPlugin.java", "VoiceGuidePlugin.java"):
+    for name in ("MainActivity.java", "AppUpdaterPlugin.java", "VoiceGuidePlugin.java", "OrientationGuidePlugin.java"):
         shutil.copyfile(ROOT / "native" / name, package / name)
 
     manifest = ANDROID / "app" / "src" / "main" / "AndroidManifest.xml"
