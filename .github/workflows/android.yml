@@ -16,13 +16,20 @@ concurrency:
 
 jobs:
   build:
-    name: Assemble debug APK and publish
+    name: Assemble signed release APK and publish
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Read app version
+        id: meta
+        run: |
+          version="$(tr -d '\r\n' < VERSION)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building Shouyixing v$version"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -76,64 +83,99 @@ jobs:
           echo "61b4a7815f2c08ecd204286a38ec8701c4a7970df18573b2fa28581912188496  $RUNNER_TEMP/shouyixing-www.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/shouyixing-www.tar.xz" -C www
           test -s www/index.html
+          cp -r web-overlay/. www/
+          test -f www/js/updater.js
+          test -f www/update.css
+          grep -q 'js/updater.js' www/index.html
           ls -lh www www/js
 
-      - name: Add Android platform and apply 首义行 branding
+      - name: Add Android platform, updater plugin and 首义行 branding
         run: |
           npx cap add android
           python3 tools/configure-android.py
           npx cap sync android
+          grep -q 'AppUpdaterPlugin' android/app/src/main/java/com/myuoccjgc/shouyixing/MainActivity.java
+          grep -q 'REQUEST_INSTALL_PACKAGES' android/app/src/main/AndroidManifest.xml
+          test -f android/app/src/main/assets/public/js/updater.js
 
-      - name: Build debug APK
+      - name: Prepare release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not configured"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/shouyixing-release.p12"
+          test -s "$RUNNER_TEMP/shouyixing-release.p12"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/shouyixing-release.p12" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
+          ./gradlew assembleRelease --stacktrace --no-daemon
 
-      - name: Collect APK and checksum
+      - name: Verify APK signature, collect and checksum
         id: package
         run: |
+          set -eu
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -path '*/build-tools/*/apksigner' -type f | sort -V | tail -1)"
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner.txt"
+          grep -q 'Signer #1 certificate DN:' "$RUNNER_TEMP/apksigner.txt"
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/shouyixing-android.apk
+          cp "$APK" dist/shouyixing-android.apk
           sha256sum dist/shouyixing-android.apk | tee dist/shouyixing-android.apk.sha256
           sha=$(cut -d' ' -f1 dist/shouyixing-android.apk.sha256)
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-          ls -lh dist
+          ls -lh dist android/app/build/outputs/apk/release/
 
-      - name: Upload APK artifact
+      - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shouyixing-android-debug-apk
+          name: shouyixing-android-release-v${{ steps.meta.outputs.version }}
           path: |
             dist/shouyixing-android.apk
             dist/shouyixing-android.apk.sha256
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish / update GitHub Release
+      - name: Publish stable GitHub Release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: android-v1.0.0
-          name: 首义行 v1.0.0 · 安卓测试版
-          prerelease: true
+          tag_name: android-v${{ steps.meta.outputs.version }}
+          name: 首义行 v${{ steps.meta.outputs.version }} · 安卓版
+          prerelease: false
+          make_latest: true
           body: |
-            ## 首义行 · 校园导航（Android）
+            ## 首义行 · 校园导航（Android） v${{ steps.meta.outputs.version }}
 
             武昌 / 嘉鱼双校区校园步行导航 + 图书馆、嘉鱼教学楼室内导览，完整离线运行。
+
+            ### 自动更新
+
+            从 v1.1.0 起，应用启动时会自动检查 GitHub Release；发现新版后可以直接在应用内下载并校验 SHA-256，再交给安卓系统安装器覆盖安装。
+
+            > **从 v1.0.0 Debug 测试版升级**：由于旧版使用临时 Debug 签名，首次请先卸载旧版，再安装本版一次。从本版起使用固定的发布签名，后续 v1.1.x 及更高版本可以直接覆盖更新（仍需在系统弹窗中确认安装）。
 
             ### 下载安装
 
             下载附件 **`shouyixing-android.apk`**，在安卓手机上允许「安装未知应用」后打开安装。需要 Android 6.0 或更高版本。
 
-            - 构建方式：GitHub Actions 在 Ubuntu + JDK 21 + Android SDK 35 上执行 `assembleDebug`
-            - 签名：Android Debug 签名，仅供直接安装体验，未上架应用商店
-            - 应用完全离线，无需登录，不收集个人信息
+            - 构建方式：GitHub Actions 在 Ubuntu + JDK 21 + Android SDK 35 上执行 `assembleRelease` 并使用固定发布密钥签名
             - APK SHA-256：`${{ steps.package.outputs.sha256 }}`
-
-            ### 说明
-
-            室内图为示意或依据现场导览牌照片重绘，非官方 CAD 或实时校园数据；具体开放安排以学校现场为准。
+            - 应用完全离线运行，无需登录，不收集个人信息；检查更新时仅请求 GitHub Release 接口
+            - 室内图为示意或依据现场导览牌照片重绘，非官方 CAD；具体开放安排以学校现场为准
 
             **首义行 · 把校园走成自己的节奏。**
           files: |

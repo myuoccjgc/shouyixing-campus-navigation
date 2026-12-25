@@ -29,6 +29,14 @@
   }
 
   function handleBack() {
+    var update = document.getElementById('appUpdateDialog');
+    if (update && update.open) {
+      var updateClose = document.getElementById('updCloseBtn');
+      if (updateClose && !updateClose.disabled) updateClose.click();
+      else if (!updateClose || !updateClose.disabled) update.close();
+      return;
+    }
+
     var indoor = document.getElementById('indoorDialog');
     if (indoor && indoor.open) {
       var indoorClose = indoor.querySelector('[data-action="close"]');

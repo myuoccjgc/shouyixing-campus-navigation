@@ -6,3 +6,5 @@ www/
 *.log
 *.keystore
 *.jks
+.signing/
+*.p12

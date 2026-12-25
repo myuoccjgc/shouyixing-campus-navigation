@@ -14,9 +14,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android"
 RES = ANDROID / "app" / "src" / "main" / "res"
+VERSION_FILE = ROOT / "VERSION"
 
 GREEN = "#173D34"
 GREEN_DARK = "#102D27"
@@ -26,6 +28,15 @@ SAND = "#F4EFE4"
 CREAM = "#F8F1DF"
 ORANGE = "#EF8A62"
 ORANGE_DEEP = "#D96A45"
+
+
+def read_version() -> tuple[str, int]:
+    raw = VERSION_FILE.read_text(encoding="utf-8-sig").strip()
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", raw)
+    if not match:
+        raise SystemExit(f"VERSION must be X.Y.Z, got {raw!r}")
+    major, minor, patch = (int(part) for part in match.groups())
+    return raw, major * 10000 + minor * 100 + patch
 
 
 def rgb(hex_color: str) -> tuple[int, int, int]:
@@ -98,6 +109,7 @@ def draw_mark(background: str | None, scale: float, rounded: bool, circle: bool)
     def tr(x, y):
         return (cx + (x - cx) * scale, cy + (y - cy) * scale)
 
+    # Soft contour rings add depth to the tile without competing with the route.
     if background:
         ring = Image.new("RGBA", (1080, 1080), (0, 0, 0, 0))
         rdraw = ImageDraw.Draw(ring)
@@ -110,16 +122,19 @@ def draw_mark(background: str | None, scale: float, rounded: bool, circle: bool)
 
     sx, sy = tr(*ROUTE[0])
     ex, ey = tr(*ROUTE[-1])
+    # Origin: cream ring with a dark centre.
     sr = 84 * scale
     draw.ellipse((sx - sr, sy - sr, sx + sr, sy + sr), fill=rgb(CREAM))
     draw.ellipse((sx - sr * 0.44, sy - sr * 0.44, sx + sr * 0.44, sy + sr * 0.44), fill=rgb(GREEN))
     draw.ellipse((sx - sr * 0.18, sy - sr * 0.18, sx + sr * 0.18, sy + sr * 0.18), fill=rgb(CREAM))
 
+    # Destination: terracotta ring and cream core.
     er = 94 * scale
     draw.ellipse((ex - er, ey - er, ex + er, ey + er), fill=rgb(CREAM))
     draw.ellipse((ex - er * 0.82, ey - er * 0.82, ex + er * 0.82, ey + er * 0.82), fill=rgb(ORANGE))
     draw.ellipse((ex - er * 0.30, ey - er * 0.30, ex + er * 0.30, ey + er * 0.30), fill=rgb(CREAM))
 
+    # A small sage leaf beside the destination gives the mark its campus character.
     lx, ly = tr(762, 308)
     leaf = [
         (lx - 8, ly + 24),
@@ -140,9 +155,11 @@ def save_resized(image: Image.Image, path: Path, size: tuple[int, int]):
 
 
 def make_icons():
+    # Foreground for adaptive icons: transparent, drawn inside the 66dp safe area.
     foreground_1080 = draw_mark(None, 1.0, False, False)
     legacy_1080 = draw_mark(GREEN, 1.18, True, False)
     round_1080 = draw_mark(GREEN, 1.18, False, True)
+
     densities = {
         "mdpi": (48, 108),
         "hdpi": (72, 162),
@@ -177,6 +194,7 @@ def make_splash():
     for path in sorted(RES.glob("drawable*/*splash*.png")):
         with Image.open(path) as existing:
             width, height = existing.size
+        # Draw once at 2× for clean downsampling and a soft dotted backdrop.
         scale = 2
         w, h = width * scale, height * scale
         splash = Image.new("RGBA", (w, h), (*rgb(SAND), 255))
@@ -267,13 +285,41 @@ def write_brand_resources():
         "</resources>\n",
         encoding="utf-8",
     )
+    version, version_code = read_version()
     gradle = ANDROID / "app" / "build.gradle"
     text = gradle.read_text(encoding="utf-8")
-    text = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.0.0"', text, count=1)
+    text = re.sub(r'versionCode\s+\d+', f"versionCode {version_code}", text, count=1)
+    text = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version}"', text, count=1)
+    if "signingConfigs {" not in text:
+        signing_block = '''    signingConfigs {
+        release {
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+                storeType "PKCS12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+'''
+        text = text.replace("    buildTypes {", signing_block + "    buildTypes {", 1)
+    release_anchor = "    buildTypes {\n        release {\n            minifyEnabled false"
+    if "signingConfig signingConfigs.release" not in text:
+        text = text.replace(
+            release_anchor,
+            '    buildTypes {\n        release {\n'
+            '            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n'
+            '                signingConfig signingConfigs.release\n'
+            '            }\n'
+            '            minifyEnabled false',
+            1,
+        )
     gradle.write_text(text, encoding="utf-8")
 
 
 def inject_bridge():
+    """Copy the tiny Capacitor shell helper into www and load it last."""
     source = ROOT / "native" / "android-bridge.js"
     www = ROOT / "www"
     if not (www / "index.html").is_file():
@@ -288,6 +334,50 @@ def inject_bridge():
         index.write_text(text, encoding="utf-8")
 
 
+def install_native_sources():
+    """Install the updater plugin, MainActivity, manifest permission and FileProvider path."""
+    package = ANDROID / "app" / "src" / "main" / "java" / "com" / "myuoccjgc" / "shouyixing"
+    package.mkdir(parents=True, exist_ok=True)
+    for name in ("MainActivity.java", "AppUpdaterPlugin.java"):
+        shutil.copyfile(ROOT / "native" / name, package / name)
+
+    manifest = ANDROID / "app" / "src" / "main" / "AndroidManifest.xml"
+    text = manifest.read_text(encoding="utf-8")
+    if "REQUEST_INSTALL_PACKAGES" not in text:
+        anchor = '    <uses-permission android:name="android.permission.INTERNET" />'
+        if anchor not in text:
+            raise SystemExit("Cannot find INTERNET permission in AndroidManifest.xml")
+        text = text.replace(
+            anchor,
+            anchor
+            + '\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+            1,
+        )
+    if "<queries>" not in text:
+        queries = '''    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
+
+'''
+        text = text.replace("    <application", queries + "    <application", 1)
+    manifest.write_text(text, encoding="utf-8")
+
+    paths = RES / "xml" / "file_paths.xml"
+    paths.parent.mkdir(parents=True, exist_ok=True)
+    paths.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <cache-path name="updater_cache" path="updates/" />\n'
+        '    <cache-path name="my_cache_images" path="." />\n'
+        '    <external-path name="my_images" path="." />\n'
+        '</paths>\n',
+        encoding="utf-8",
+    )
+
+
 def main():
     if not (ANDROID / "app" / "build.gradle").is_file():
         raise SystemExit("android/ was not generated yet. Run `npx cap add android` first.")
@@ -295,7 +385,9 @@ def main():
     make_icons()
     make_splash()
     inject_bridge()
-    print("Android branding configured: icons, splash screens, colors and theme.")
+    install_native_sources()
+    version, version_code = read_version()
+    print(f"Android configured for v{version} ({version_code}): branding, updater plugin and signing.")
 
 
 if __name__ == "__main__":
