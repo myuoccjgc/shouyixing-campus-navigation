@@ -87,8 +87,12 @@ jobs:
           test -f www/js/updater.js
           test -f www/update.css
           test -f www/js/voice-guide.js
+          test -f www/app-ui.css
+          test -f www/js/app-ui.js
           grep -q 'js/updater.js' www/index.html
           grep -q 'js/voice-guide.js' www/index.html
+          grep -q 'app-ui.css' www/index.html
+          grep -q 'js/app-ui.js' www/index.html
           ls -lh www www/js
 
       - name: Add Android platform, updater plugin and 首义行 branding
@@ -106,6 +110,8 @@ jobs:
           test -f android/app/src/main/assets/public/js/geolocation.js
           test -f android/app/src/main/assets/public/js/voice-guide.js
           test -f android/app/src/main/assets/public/location.css
+          test -f android/app/src/main/assets/public/app-ui.css
+          test -f android/app/src/main/assets/public/js/app-ui.js
 
       - name: Prepare release keystore
         env:
@@ -171,6 +177,13 @@ jobs:
 
             武昌 / 嘉鱼双校区校园步行导航 + 图书馆、嘉鱼教学楼室内导览。室外地图与路线可离线使用。
 
+            ### v1.6.0 · 全新 App 式界面
+
+            - **底部三栏导航**：固定「首页 / 探索 / 我的」，当前页签有胶囊高亮；手机端贴合底部，导航开始后自动让出整屏显示路线与指引。
+            - **探索**：按教学楼、图书馆、食堂、公寓、生活服务、文体场馆、校门等分类找地点，也可以直接用楼名、学院、关键词搜索；点一下地点卡片就把设为终点并回到首页刷新路线。
+            - **我的**：集中管理当前校区、定位、室内导览、实时跟随、语音＋震动偏好、版本与数据来源；改动与首页及跟随面板即时同步。
+            - **整体优化**：顶部品牌栏融入校区切换与关于入口，首页地图以圆角卡片呈现；保留原有双校区路线、手机定位、室内导航、实时跟随与语音震动提醒，不新增权限。
+
             ### v1.5.0 · 语音＋震动提醒，把每一步“说”给你听
 
             - **实时跟随专属提醒**：开启实时跟随并保持地图在前台后，默认使用手机系统语音播报当前指引，同时在转弯、接近下一路口、偏航重算、改道、接近目的地和到达时给出不同节奏的短震。
@@ -206,7 +219,7 @@ jobs:
 
             从 v1.1.0 起，应用启动时会自动检查 GitHub Release；发现新版后可以直接在应用内下载并校验 SHA-256，再交给安卓系统安装器覆盖安装。
 
-            > 已安装 v1.1.0 或更高版本的用户可直接在应用内更新到 v1.5.0。从 v1.0.0 Debug 测试版升级时，首次请先卸载旧版，再安装本版一次；自 v1.1.0 起使用固定的发布签名。
+            > 已安装 v1.1.0 或更高版本的用户可直接在应用内更新到 v1.6.0。从 v1.0.0 Debug 测试版升级时，首次请先卸载旧版，再安装本版一次；自 v1.1.0 起使用固定的发布签名。
 
             ### 下载安装
 

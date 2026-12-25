@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#173d34">
-<meta name="app-version" content="1.5.0">
+<meta name="app-version" content="1.6.0">
   <meta name="description" content="首义行：武昌首义学院武昌、嘉鱼双校区校园导航。用我的位置查看附近地点、从当前位置出发，比较距离、时间与林荫，并体验图书馆与教学楼示意室内导航。">
   <title>首义行 · 武昌校区校园步行导览</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="location.css">
   <link rel="stylesheet" href="follow.css">
   <link rel="stylesheet" href="update.css">
+  <link rel="stylesheet" href="app-ui.css">
 </head>
 <body>
   <!-- 线性图标库 -->
@@ -42,36 +43,50 @@
       <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
       <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 3.6V5.9L7.5 9.5H4Z"/><path d="M15.3 9a4.2 4.2 0 0 1 0 6M18 6.4a8 8 0 0 1 0 11.2"/></symbol>
       <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 3.6V5.9L7.5 9.5H4Z"/><path d="m16 9.5 5 5m0-5-5 5"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3.5 10.5 8.5-7 8.5 7"/><path d="M5.5 9.2V20h4.1v-5.7h4.8V20h4.1V9.2"/></symbol>
+      <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2.3 5.3-5.3 2.3 2.3-5.3 5.3-2.3Z"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21c.6-4 3.5-6.5 7.5-6.5s6.9 2.5 7.5 6.5"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.6C10.2 5.2 7.6 4.8 4.5 5v13.3c3.1-.2 5.7.2 7.5 1.6 1.8-1.4 4.4-1.8 7.5-1.6V5c-3.1-.2-5.7.2-7.5 1.6Z"/><path d="M12 6.6V20"/></symbol>
+      <symbol id="i-bowl" viewBox="0 0 24 24"><path d="M4 12h16c0 4.6-3.2 7.3-8 7.3S4 16.6 4 12Z"/><path d="M8 8.5c0-1.1.9-1.5.9-2.7M12 8.5c0-1.1.9-1.5.9-2.7M16 8.5c0-1.1.9-1.5.9-2.7"/></symbol>
+      <symbol id="i-bed" viewBox="0 0 24 24"><path d="M3 19V6m0 9h18v4M7 10v5m14 4v-6a3 3 0 0 0-3-3h-5v5"/><circle cx="8.2" cy="12" r="1.5"/></symbol>
+      <symbol id="i-service" viewBox="0 0 24 24"><path d="M5 11a7 7 0 0 1 14 0v2.5a3 3 0 0 1-3 3h-1"/><rect x="3" y="11" width="3" height="6" rx="1.3"/><rect x="18" y="11" width="3" height="6" rx="1.3"/><path d="M9 21h4.5a2 2 0 0 0 2-2v-1"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.9l6-.9L12 3.5Z"/></symbol>
+      <symbol id="i-door" viewBox="0 0 24 24"><path d="M5 21V4h14v17M3 21h18M9 21V4m6 9h.1"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.6c0 4.5 3 7.6 7.5 9.4 4.5-1.8 7.5-4.9 7.5-9.4V6L12 3Z"/><path d="m8.5 12 2.3 2.3 4.7-4.7"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.3 8.2A7.2 7.2 0 0 1 19.9 12M4.1 12A7.2 7.2 0 0 0 17.7 15.8"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     </defs>
   </svg>
 
   <div class="app" id="app">
+    <!-- App 顶栏：品牌、校区切换与关于 -->
+    <header class="brandbar app-topbar">
+      <a class="brand" href="./index.html" aria-label="首义行 · 返回路线规划首页">
+        <svg class="brand__mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="13" fill="#173d34"/>
+          <path d="M10.5 28.5c4.5-2.5 4.3-9.8 10.2-11.7 4.4-1.5 8.2-1.1 10.2 2.2" fill="none" stroke="#f7f0df" stroke-width="2" stroke-linecap="round" stroke-dasharray=".5 4.5"/>
+          <circle cx="29.3" cy="16.8" r="4" fill="#ef8a62"/>
+          <path d="M10.5 29.5c4-1.7 7.3-2.3 12-2.3" fill="none" stroke="#f7f0df" stroke-width="2" stroke-linecap="round"/>
+          <path d="M20.5 17.8c.4-2.5 2.2-4.1 4.6-4.3-.1 2.6-1.7 4.3-4.6 4.3Z" fill="#f7f0df"/>
+        </svg>
+        <span class="brand__type">
+          <span class="brand__name">首义行</span>
+          <span class="brand__en">SHOUYI CAMPUS WALK</span>
+        </span>
+      </a>
+      <span class="appbar-note" aria-hidden="true"><i></i>校园步行向导</span>
+      <div class="brandbar__right">
+        <nav class="campus-switch" aria-label="切换校区">
+          <a class="campus-switch__link" href="./index.html" data-campus-link="wuchang">武昌</a>
+          <a class="campus-switch__link" href="./index.html?campus=jiayu" data-campus-link="jiayu">嘉鱼</a>
+        </nav>
+        <button class="icon-btn icon-btn--quiet" id="aboutBtn" type="button" aria-label="关于地图与数据" title="关于地图与数据">
+          <svg class="icon"><use href="#i-info"></use></svg>
+        </button>
+      </div>
+    </header>
+
     <aside class="sidebar" id="sidebar" aria-label="首义行路线规划">
-      <!-- 品牌 -->
-      <header class="brandbar">
-        <a class="brand" href="./index.html" aria-label="首义行 · 返回路线规划首页">
-          <svg class="brand__mark" viewBox="0 0 40 40" aria-hidden="true">
-            <rect width="40" height="40" rx="13" fill="#173d34"/>
-            <path d="M10.5 28.5c4.5-2.5 4.3-9.8 10.2-11.7 4.4-1.5 8.2-1.1 10.2 2.2" fill="none" stroke="#f7f0df" stroke-width="2" stroke-linecap="round" stroke-dasharray=".5 4.5"/>
-            <circle cx="29.3" cy="16.8" r="4" fill="#ef8a62"/>
-            <path d="M10.5 29.5c4-1.7 7.3-2.3 12-2.3" fill="none" stroke="#f7f0df" stroke-width="2" stroke-linecap="round"/>
-            <path d="M20.5 17.8c.4-2.5 2.2-4.1 4.6-4.3-.1 2.6-1.7 4.3-4.6 4.3Z" fill="#f7f0df"/>
-          </svg>
-          <span class="brand__type">
-            <span class="brand__name">首义行</span>
-            <span class="brand__en">SHOUYI CAMPUS WALK</span>
-          </span>
-        </a>
-        <div class="brandbar__right">
-          <nav class="campus-switch" aria-label="切换校区">
-            <a class="campus-switch__link" href="./index.html" data-campus-link="wuchang">武昌</a>
-            <a class="campus-switch__link" href="./index.html?campus=jiayu" data-campus-link="jiayu">嘉鱼</a>
-          </nav>
-          <button class="icon-btn icon-btn--quiet" id="aboutBtn" type="button" aria-label="关于地图与数据" title="关于地图与数据">
-            <svg class="icon"><use href="#i-info"></use></svg>
-          </button>
-        </div>
-      </header>
 
       <div class="sidebar-scroll" id="planView">
         <!-- 主标题 -->
@@ -141,6 +156,101 @@
         <span data-campus-only="wuchang">地图数据 © OpenStreetMap 贡献者</span>
         <span data-campus-only="jiayu">地图模型 © Shouyi-Campuses-3D</span>
       </footer>
+
+      <!-- 探索：按类别找校园地点，一键设为终点 -->
+      <section class="app-page explore-page" id="exploreView" aria-labelledby="exploreTitle" hidden>
+        <header class="page-heading">
+          <p class="page-eyebrow"><span></span>EXPLORE · <span data-campus-only="wuchang">武昌校区</span><span data-campus-only="jiayu">嘉鱼校区</span>探索</p>
+          <h2 id="exploreTitle">今天，想去哪儿？</h2>
+          <p class="page-lead">从教学楼到食堂，挑一个目的地，剩下的路交给首义行。</p>
+        </header>
+        <label class="explore-search" for="exploreSearch">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="exploreSearch" type="search" placeholder="搜楼名、学院或地点" autocomplete="off" spellcheck="false">
+          <button class="explore-search__clear" id="exploreClear" type="button" aria-label="清空探索搜索" hidden><svg class="icon"><use href="#i-close"></use></svg></button>
+        </label>
+        <div class="explore-chips" id="exploreChips" role="group" aria-label="按类别筛选地点"></div>
+        <div class="explore-meta"><strong id="exploreCount"></strong><span><svg class="icon" aria-hidden="true"><use href="#i-route"></use></svg>点选地点，直接设为终点</span></div>
+        <div class="explore-list" id="exploreList" role="list"></div>
+        <div class="explore-empty" id="exploreEmpty" hidden>
+          <span><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg></span>
+          <strong>没有找到相关地点</strong>
+          <p>换一个关键词，或者看看全部地点。</p>
+          <button type="button" id="exploreReset">查看全部地点</button>
+        </div>
+        <div class="explore-tip">
+          <span><svg class="icon" aria-hidden="true"><use href="#i-leaf"></use></svg></span>
+          <p><strong>慢慢走，也很好</strong>选好地点后，可以在首页试试「林荫优先」，挑一条更从容的路。</p>
+        </div>
+      </section>
+
+      <!-- 我的：校区、常用功能与偏好设置 -->
+      <section class="app-page me-page" id="meView" aria-labelledby="meTitle" hidden>
+        <header class="me-profile">
+          <div class="me-profile__top">
+            <span class="me-profile__badge"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="13" fill="#f7f0df"/><path d="M10.5 28.5c4.5-2.5 4.3-9.8 10.2-11.7 4.4-1.5 8.2-1.1 10.2 2.2" fill="none" stroke="#173d34" stroke-width="2" stroke-linecap="round" stroke-dasharray=".5 4.5"/><circle cx="29.3" cy="16.8" r="4" fill="#ef8a62"/><path d="M10.5 29.5c4-1.7 7.3-2.3 12-2.3" fill="none" stroke="#173d34" stroke-width="2" stroke-linecap="round"/></svg></span>
+            <span class="me-profile__kicker">MY SHOUYI WALK</span>
+          </div>
+          <h2 id="meTitle">在首义，<span>慢慢走。</span></h2>
+          <p><span data-campus-only="wuchang">武昌校区 · 南李路 22 号</span><span data-campus-only="jiayu">嘉鱼校区 · 诗经大道 99 号</span></p>
+          <div class="me-profile__chips"><span><i></i>本地计算</span><span><i></i>离线可用</span><span><i></i>不追踪位置</span></div>
+        </header>
+
+        <section class="me-section" aria-labelledby="meCampusTitle">
+          <h3 class="me-section__title" id="meCampusTitle">切换校区</h3>
+          <div class="me-campus">
+            <a class="me-campus__option" href="./index.html" data-me-campus="wuchang">
+              <span class="me-campus__glyph">武</span>
+              <span class="me-campus__text"><strong>武昌校区</strong><small>南湖 · 南李路</small></span>
+              <svg class="icon me-campus__check" aria-hidden="true"><use href="#i-check"></use></svg>
+            </a>
+            <a class="me-campus__option" href="./index.html?campus=jiayu" data-me-campus="jiayu">
+              <span class="me-campus__glyph me-campus__glyph--j">嘉</span>
+              <span class="me-campus__text"><strong>嘉鱼校区</strong><small>天鹅湖畔 · 诗经大道</small></span>
+              <svg class="icon me-campus__check" aria-hidden="true"><use href="#i-check"></use></svg>
+            </a>
+          </div>
+        </section>
+
+        <section class="me-section" aria-labelledby="meToolsTitle">
+          <h3 class="me-section__title" id="meToolsTitle">常用功能</h3>
+          <div class="me-list">
+            <button class="me-row" id="meLocateBtn" type="button">
+              <span class="me-row__icon me-row__icon--blue"><svg class="icon" aria-hidden="true"><use href="#i-locate"></use></svg></span>
+              <span class="me-row__text"><strong>我的位置</strong><small>看看我在哪，找找附近的地点</small></span>
+              <svg class="icon me-row__chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+            </button>
+            <button class="me-row" id="meIndoorBtn" type="button" aria-haspopup="dialog">
+              <span class="me-row__icon me-row__icon--orange"><svg class="icon" aria-hidden="true"><use href="#i-building"></use></svg></span>
+              <span class="me-row__text"><strong>室内导览</strong><small>图书馆与教学楼，一层一层带你走</small></span>
+              <svg class="icon me-row__chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+            </button>
+            <button class="me-row" id="meFollowBtn" type="button">
+              <span class="me-row__icon me-row__icon--green"><svg class="icon" aria-hidden="true"><use href="#i-route"></use></svg></span>
+              <span class="me-row__text"><strong>实时跟随</strong><small>边走边更新，转弯和到达会提醒你</small></span>
+              <svg class="icon me-row__chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+            </button>
+          </div>
+        </section>
+
+        <section class="me-section" aria-labelledby="mePrefsTitle">
+          <h3 class="me-section__title" id="mePrefsTitle">偏好与支持</h3>
+          <div class="me-list">
+            <button class="me-row me-row--switch" id="meVoiceBtn" type="button" aria-pressed="true">
+              <span class="me-row__icon me-row__icon--green"><svg class="icon" aria-hidden="true"><use id="meVoiceIcon" href="#i-voice"></use></svg></span>
+              <span class="me-row__text"><strong id="meVoiceTitle">语音＋震动提醒</strong><small id="meVoiceNote">转弯、重算与到达时提醒</small></span>
+              <span class="app-switch" aria-hidden="true"><i></i></span>
+            </button>
+            <button class="me-row" id="meAboutBtn" type="button" aria-haspopup="dialog">
+              <span class="me-row__icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+              <span class="me-row__text"><strong>关于与数据来源</strong><small>看看地图是怎么来的，或检查更新</small></span>
+              <span class="me-row__version" id="meVersion">v1.6.0</span>
+              <svg class="icon me-row__chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+            </button>
+          </div>
+        </section>
+        <p class="me-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>位置、路线与偏好只保存在你的设备上<br>首义行 · 非官方校园步行示意导览</p>
+      </section>
 
       <!-- 导航模式（同一侧栏内切换，保留地图即可逐步指引） -->
       <section class="nav-panel" id="navPanel" aria-label="步行导航" hidden></section>
@@ -221,6 +331,20 @@
     </main>
   </div>
 
+  <!-- 常驻底部导航：把路线规划、校园探索与个人设置变成真正的 App 一级页面 -->
+  <nav class="app-dock" id="appDock" aria-label="主导航">
+    <button class="app-dock__btn is-active" type="button" data-app-tab="home" aria-current="page">
+      <svg class="icon" aria-hidden="true"><use href="#i-home"></use></svg><span>首页</span>
+    </button>
+    <button class="app-dock__btn" type="button" data-app-tab="explore">
+      <svg class="icon" aria-hidden="true"><use href="#i-compass"></use></svg><span>探索</span>
+    </button>
+    <button class="app-dock__btn" type="button" data-app-tab="me">
+      <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg><span>我的</span>
+    </button>
+  </nav>
+  <div class="app-toast" id="appToast" role="status" aria-live="polite"></div>
+
   <!-- 地点选择器 -->
   <dialog class="picker-dialog" id="pickerDialog" aria-labelledby="pickerTitle">
     <div class="picker">
@@ -291,7 +415,7 @@
             </ul>
           </section>
         </div>
-<p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.5.0</span> · 在首义，慢慢走。</p>
+<p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.6.0</span> · 在首义，慢慢走。</p>
       </div>
       <div class="about__body" data-campus-only="jiayu">
         <p class="about__lead">「首义行」是一份为武昌首义学院嘉鱼校区制作的<strong>非官方步行导览</strong>。它想帮你把两点之间的距离，走得从容一点。</p>
@@ -321,7 +445,7 @@
             </ul>
           </section>
         </div>
-<p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.5.0</span> · 在嘉鱼，慢慢走。</p>
+<p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.6.0</span> · 在嘉鱼，慢慢走。</p>
       </div>
     </div>
   </dialog>
@@ -345,6 +469,7 @@
   <script src="js/follow.js"></script>
   <script src="js/voice-guide.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/app-ui.js"></script>
   <script src="js/updater.js"></script>
 </body>
 </html>

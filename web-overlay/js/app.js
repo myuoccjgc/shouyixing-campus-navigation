@@ -2872,6 +2872,52 @@
     maybeAutoLocateFromQuery();
   }
 
+  // 新底部导航的「探索 / 我的」通过这组接口复用原有路线、定位和提醒逻辑，
+  // 不复制任何业务状态，也不改变旧版调用方式。
+  function appSetDestination(placeId) {
+    const place = PLACE.get(String(placeId || ''));
+    if (!place) return { ok: false };
+    const beforeFrom = state.fromId;
+    const beforeTo = state.toId;
+    applyEndpointChoice('to', place.id);
+    return {
+      ok: true,
+      id: place.id,
+      title: place.title,
+      changed: beforeFrom !== state.fromId || beforeTo !== state.toId,
+      fromTitle: state.fromMode === 'location' ? '我的位置' : ((PLACE.get(state.fromId) || {}).title || ''),
+      route: state.route
+    };
+  }
+
+  function appReminderState() {
+    return guideReminders.describe();
+  }
+
+  function appToggleReminders() {
+    guideReminders.toggleMuted();
+    return guideReminders.describe();
+  }
+
+  function appStateInfo() {
+    return {
+      campus: CAMPUS,
+      campusTitle: (D.meta && (D.meta.name || D.meta.campusName)) || (CAMPUS === 'jiayu' ? '嘉鱼校区' : '武昌校区'),
+      fromTitle: state.fromMode === 'location' ? '我的位置' : ((PLACE.get(state.fromId) || {}).title || ''),
+      toTitle: (PLACE.get(state.toId) || {}).title || '',
+      navActive: state.navActive,
+      liveActive: state.live.status === 'following' || state.live.status === 'weak' || state.live.status === 'paused',
+      liveStatus: state.live.status
+    };
+  }
+
+  window.ShouyiApp = {
+    setDestination: appSetDestination,
+    getReminderState: appReminderState,
+    toggleReminders: appToggleReminders,
+    getInfo: appStateInfo
+  };
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });
   } else {
