@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#173d34">
-<meta name="app-version" content="1.1.1">
-  <meta name="description" content="首义行：武昌首义学院武昌校区与嘉鱼校区步行导览。规划校园路线，比较距离、时间与林荫，并体验图书馆示意室内导航。">
+  <meta name="app-version" content="1.2.0">
+  <meta name="description" content="首义行：武昌首义学院武昌、嘉鱼双校区校园导航。用我的位置查看附近地点、从当前位置出发，比较距离、时间与林荫，并体验图书馆与教学楼示意室内导航。">
   <title>首义行 · 武昌校区校园步行导览</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="indoor.css">
+  <link rel="stylesheet" href="location.css">
   <link rel="stylesheet" href="update.css">
 </head>
 <body>
@@ -36,6 +37,7 @@
       <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 10h16"/></symbol>
       <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></symbol>
       <symbol id="i-building" viewBox="0 0 24 24"><path d="M4 21V5.5L12 3l8 2.5V21M2.5 21h19M9 21v-4h6v4M8 8.5h2m4 0h2M8 12.5h2m4 0h2"/></symbol>
+      <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.2"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></symbol>
     </defs>
   </svg>
 
@@ -176,6 +178,10 @@
           <svg class="icon" aria-hidden="true"><use href="#i-building"></use></svg><span>室内导航</span>
         </button>
 
+        <button class="map-toggle map-toggle--locate" id="locateBtn" type="button" aria-pressed="false" title="用手机定位查看我在哪、附近有哪些地点">
+          <svg class="icon" aria-hidden="true"><use href="#i-locate"></use></svg><span>定位我</span>
+        </button>
+
         <div class="map-legend" aria-label="地图图例">
           <span class="legend-item"><i class="legend-route" aria-hidden="true"></i>步行路线</span>
           <span class="legend-item"><i class="legend-dash" aria-hidden="true"></i>示意步道</span>
@@ -261,7 +267,8 @@
           <section>
             <h3>怎么用</h3>
             <p>点击左侧起终点选择地点，或直接点击地图上的地点圆点。拖动地图可平移，滚轮或右上角按钮可缩放。三种偏好分别侧重均衡、林荫和最短距离，并非实时路况。</p>
-            <p>本工具不含实时人流、施工围挡、开放时间或无障碍通行信息。请以现场道路与学校管理要求为准。</p>
+             <p>本工具不含实时人流、施工围挡、开放时间或无障碍通行信息。请以现场道路与学校管理要求为准。</p>
+            <p><strong>定位只是辅助。</strong>“我的位置”依靠设备返回的经纬度，在地图上按校园示意坐标近似显示；定位圈、精度、直线距离与路线都在本机计算，不会上传。定位可能有误差，请以现场环境为准；室内导航不含定位。</p>
           </section>
           <section>
             <h3>把感谢留给数据来源</h3>
@@ -274,14 +281,14 @@
             </ul>
           </section>
         </div>
-        <p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.1.1</span> · 在首义，慢慢走。</p>
+        <p class="about__foot">首义行 · 武昌校区校园步行导览 <span>v1.2.0</span> · 在首义，慢慢走。</p>
       </div>
       <div class="about__body" data-campus-only="jiayu">
         <p class="about__lead">「首义行」是一份为武昌首义学院嘉鱼校区制作的<strong>非官方步行导览</strong>。它想帮你把两点之间的距离，走得从容一点。</p>
         <div class="about__grid">
           <section>
             <h3>地图从哪里来</h3>
-            <p>校区平面取自 QinDanan/Shouyi-Campuses-3D 公开三维校园模型中的嘉鱼校区，由模型里的建筑、道路、水域、运动场地与绿地几何信息简化、重新配色并绘制成手绘感矢量图。校名、地址与校区概况参考学校官网及招生问答。</p>
+            <p>校区平面取自 QinDanan/Shouyi-Campuses-3D 公开三维校园模型（v1.0）中的嘉鱼校区，由模型里的建筑、道路、水域、运动场地与绿地几何信息简化、重新配色并绘制成手绘感矢量图。校名、地址与校区概况参考学校官网及招生问答。</p>
             <p>地图为示意作品，并非官方测绘成果；部分楼栋为便于指路采用了位置或外形特征的描述性称呼，不代表官方楼名，也不代表模型中的每一处细节都已被收录。</p>
           </section>
           <section>
@@ -292,7 +299,8 @@
           <section>
             <h3>怎么用</h3>
             <p>点击左侧起终点选择地点，或直接点击地图上的地点圆点。拖动地图可平移，滚轮或右上角按钮可缩放。三种偏好分别侧重均衡、林荫和最短距离，并非实时路况。</p>
-            <p>本工具不含实时人流、施工围挡、开放时间或无障碍通行信息。请以现场道路与学校管理要求为准。</p>
+             <p>本工具不含实时人流、施工围挡、开放时间或无障碍通行信息。请以现场道路与学校管理要求为准。</p>
+            <p><strong>定位只是辅助。</strong>“我的位置”依靠设备返回的经纬度，在地图上按校园示意坐标近似显示；定位圈、精度、直线距离与路线都在本机计算，不会上传。定位可能有误差，请以现场环境为准；室内导航不含定位。</p>
           </section>
           <section>
             <h3>把感谢留给来源</h3>
@@ -303,13 +311,16 @@
             </ul>
           </section>
         </div>
-        <p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.1.1</span> · 在嘉鱼，慢慢走。</p>
+        <p class="about__foot">首义行 · 嘉鱼校区校园步行导览 <span>v1.2.0</span> · 在嘉鱼，慢慢走。</p>
       </div>
     </div>
   </dialog>
 
   <!-- 图书馆示意室内导航（内容由 js/indoor.js 初始化） -->
   <dialog class="indoor-dialog" id="indoorDialog" aria-labelledby="indoorTitle"></dialog>
+
+  <!-- 定位浮层放在地图容器外，避免窄屏被地图的裁切层遮住 -->
+  <section class="location-card" id="locationPanel" aria-label="手机定位与附近地点" hidden></section>
 
   <noscript>
     <div class="noscript">「首义行」需要启用 JavaScript 才能规划路线与显示互动地图。</div>
@@ -320,6 +331,7 @@
   <script src="js/navigation.js"></script>
   <script src="js/indoor-data.js"></script>
   <script src="js/indoor.js"></script>
+  <script src="js/geolocation.js"></script>
   <script src="js/app.js"></script>
   <script src="js/updater.js"></script>
 </body>

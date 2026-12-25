@@ -1,0 +1,2088 @@
+/*
+ * 首义行 · 武昌 / 嘉鱼校区步行导航
+ * 交互层：手绘风矢量校园地图、路线规划结果、地点选择与第一人称分段导航。
+ * 地图与路线均为前端本地计算，不发送任何位置或网络请求。
+ */
+(function () {
+  'use strict';
+
+  const CAMPUS = new URLSearchParams(window.location.search).get('campus') === 'jiayu' ? 'jiayu' : 'wuchang';
+  const D = CAMPUS === 'jiayu' ? window.CampusDataJiayu : window.CampusData;
+  const Nav = CAMPUS === 'jiayu' ? window.CampusNavJiayu : window.CampusNav;
+  const Geo = window.CampusGeo;
+  if (!D || !Nav || !Geo) {
+    document.body.insertAdjacentHTML('afterbegin', '<div class="noscript">地图数据未能加载，请刷新页面后重试。</div>');
+    return;
+  }
+  document.body.dataset.campus = CAMPUS;
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const ICONS = 'http://www.w3.org/2000/svg';
+  const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const NARROW_QUERY = window.matchMedia('(max-width: 980px)');
+  const PLACE = new Map(D.places.map((place) => [place.id, place]));
+  const CATEGORY = new Map(D.categories.map((category) => [category.id, category]));
+  const BUILDING = new Map(D.map.buildings.map((building) => [building.id, building]));
+  const CAMPUS_LABELS = { wuchang: '武昌校区', jiayu: '嘉鱼校区' };
+  const CAMPUS_DATA = { wuchang: window.CampusData, jiayu: window.CampusDataJiayu };
+  const CURRENT_LOCATION_ID = '__current_location__';
+  const AUTO_LOCATE_STORAGE = 'shouyixing.autoLocateAfterCampusSwitch';
+  const LOCATION_OUTSIDE_MARGIN = 160;
+  const PLACE_BY_BUILDING = new Map();
+  const MODE_ICON = { recommended: 'route', shade: 'leaf', shortest: 'clock' };
+  const CAT_GLYPH = { teaching: '教', library: '图', dining: '食', dorm: '舍', service: '服', venue: '馆', gate: '门' };
+  const STEP_ICON = { depart: 'flag', walk: 'up', arrive: 'pin', finish: 'flag' };
+
+  D.places.forEach((place) => {
+    if (place.buildingId) PLACE_BY_BUILDING.set(place.buildingId, place);
+  });
+
+  const els = {
+    app: $('#app'),
+    sidebar: $('#sidebar'),
+    brandbar: $('.brandbar'),
+    planView: $('#planView'),
+    sidebarCta: $('#sidebarCta'),
+    fromField: $('#fromField'),
+    toField: $('#toField'),
+    fromValue: $('#fromValue'),
+    toValue: $('#toValue'),
+    swapBtn: $('#swapBtn'),
+    modeTabs: $('#modeTabs'),
+    modeHint: $('#modeHint'),
+    resultMount: $('#resultMount'),
+    startNavBtn: $('#startNavBtn'),
+    startNavSub: $('#startNavSub'),
+    navPanel: $('#navPanel'),
+    mapWrap: $('#mapWrap'),
+    svg: $('#campusMap'),
+    zoomInBtn: $('#zoomInBtn'),
+    zoomOutBtn: $('#zoomOutBtn'),
+    fitBtn: $('#fitBtn'),
+    poiToggle: $('#poiToggle'),
+    locateBtn: $('#locateBtn'),
+    scaleBar: $('#scaleBar'),
+    scaleLabel: $('#scaleLabel'),
+    popover: $('#poiPopover'),
+    tooltip: $('#mapTooltip'),
+    liveRegion: $('#liveRegion'),
+    pickerDialog: $('#pickerDialog'),
+    pickerTitle: $('#pickerTitle'),
+    pickerCloseBtn: $('#pickerCloseBtn'),
+    pickerSearch: $('#pickerSearch'),
+    pickerClearBtn: $('#pickerClearBtn'),
+    pickerChips: $('#pickerChips'),
+    pickerCount: $('#pickerCount'),
+    pickerList: $('#pickerList'),
+    aboutDialog: $('#aboutDialog'),
+    aboutBtn: $('#aboutBtn'),
+    aboutCloseBtn: $('#aboutCloseBtn'),
+    locationPanel: $('#locationPanel')
+  };
+
+  const state = {
+    fromId: PLACE.has('gate') ? 'gate' : D.places[0].id,
+    toId: PLACE.has('library') ? 'library' : D.places[Math.min(1, D.places.length - 1)].id,
+    modeId: Nav.MODES.recommended ? 'recommended' : Object.keys(Nav.MODES)[0],
+    route: null,
+    compare: [],
+    error: null,
+    expanded: false,
+    view: D.meta.viewBox ? { ...D.meta.viewBox } : { x: -430, y: -560, w: 940, h: 1128 },
+    pane: { w: 1, h: 1 },
+    viewMode: 'all',
+    navActive: false,
+    navIndex: 0,
+    popoverId: null,
+    popoverAnchor: null,
+    popoverOpener: null,
+    showPois: true,
+    fromMode: 'place',
+    locationRequestId: 0,
+    location: {
+      status: 'idle',
+      point: null,
+      raw: null,
+      accuracy: null,
+      timestamp: 0,
+      message: '',
+      code: '',
+      auto: false
+    },
+    pickerTarget: 'from',
+    pickerCategory: 'all',
+    pickerQuery: '',
+    pickerOpener: null,
+    drag: null
+  };
+
+  let liveTimer = null;
+  let resizeRaf = null;
+  let flowRaf = null;
+  let flowLast = 0;
+  let flowOffset = 0;
+  let navRefitTimer = null;
+  let tooltipPlaceId = null;
+
+  /* ------------------------------------------------------------------ */
+  /* 小工具                                                              */
+  /* ------------------------------------------------------------------ */
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[char]));
+  }
+
+  function fmt(value, digits = 2) {
+    const factor = 10 ** digits;
+    const number = Math.round(Number(value) * factor) / factor;
+    return Object.is(number, -0) ? '0' : String(number);
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+  }
+
+  function icon(name, extra = '') {
+    return `<svg class="icon" aria-hidden="true"${extra}><use href="#i-${name}"></use></svg>`;
+  }
+
+  function setLive(message) {
+    window.clearTimeout(liveTimer);
+    els.liveRegion.textContent = '';
+    liveTimer = window.setTimeout(() => { els.liveRegion.textContent = message; }, 40);
+  }
+
+  function formatDistance(meters) {
+    if (!Number.isFinite(meters)) return '';
+    if (meters >= 1000) return `${fmt(meters / 1000, 2)} km`;
+    if (meters < 1) return '不到 1 m';
+    return `${Math.max(1, Math.round(meters))} m`;
+  }
+
+  function splitMeasure(text) {
+    const raw = String(text == null ? '' : text).trim();
+    const match = raw.match(/^([\d.]+)\s*(.*)$/);
+    return match ? { value: match[1], unit: match[2] } : { value: raw, unit: '' };
+  }
+
+  function compactDistance(meters) {
+    return meters >= 1000 ? `${fmt(meters / 1000, 2)} km` : `${Math.max(1, Math.round(meters))} m`;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 几何与视口                                                          */
+  /* ------------------------------------------------------------------ */
+
+  function allBoundsPoints() {
+    const points = [];
+    D.map.bounds.forEach((poly) => poly.forEach((point) => points.push(point)));
+    return points;
+  }
+
+  function bboxFromXY(points) {
+    const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    points.forEach((point) => {
+      const x = Array.isArray(point) ? point[0] : point.x;
+      const y = Array.isArray(point) ? point[1] : point.y;
+      box.minX = Math.min(box.minX, x);
+      box.minY = Math.min(box.minY, y);
+      box.maxX = Math.max(box.maxX, x);
+      box.maxY = Math.max(box.maxY, y);
+    });
+    return box;
+  }
+
+  const FULL_BOUNDS = bboxFromXY(allBoundsPoints());
+  const CAMPUS_BOUNDS = Object.fromEntries(Object.keys(CAMPUS_DATA).map((id) => [
+    id,
+    bboxFromXY(CAMPUS_DATA[id].map.bounds.flat())
+  ]));
+
+  function isUsingMyLocation() {
+    return state.fromMode === 'location'
+      && (state.location.status === 'located' || state.location.status === 'locating')
+      && Boolean(state.location.point);
+  }
+
+  function myLocationPlace() {
+    if (!isUsingMyLocation()) return null;
+    return {
+      id: CURRENT_LOCATION_ID,
+      title: '我的位置',
+      fullName: '当前位置 · 本次定位仅在本机处理',
+      pin: [state.location.point.x, state.location.point.y]
+    };
+  }
+
+  function originPlace() {
+    return myLocationPlace() || PLACE.get(state.fromId) || null;
+  }
+
+  function originTitle() {
+    const from = originPlace();
+    return from ? from.title : '起点';
+  }
+
+  function refreshPane() {
+    const rect = els.mapWrap.getBoundingClientRect();
+    state.pane.w = Math.max(1, Math.round(rect.width));
+    state.pane.h = Math.max(1, Math.round(rect.height));
+  }
+
+  function scale() {
+    const result = state.pane.w / Math.max(1e-6, state.view.w);
+    return Number.isFinite(result) && result > 0 ? result : 1;
+  }
+
+  function allPadding() {
+    return NARROW_QUERY.matches
+      ? { top: 88, right: 22, bottom: 58, left: 22 }
+      : { top: 62, right: 48, bottom: 62, left: 48 };
+  }
+
+  function routePadding() {
+    return NARROW_QUERY.matches
+      ? { top: 88, right: 48, bottom: state.navActive ? 42 : 58, left: 48 }
+      : { top: 72, right: 88, bottom: 66, left: 88 };
+  }
+
+  function baseScale() {
+    const pad = allPadding();
+    const availableW = Math.max(40, state.pane.w - pad.left - pad.right);
+    const availableH = Math.max(40, state.pane.h - pad.top - pad.bottom);
+    return Math.min(
+      availableW / Math.max(1, FULL_BOUNDS.maxX - FULL_BOUNDS.minX),
+      availableH / Math.max(1, FULL_BOUNDS.maxY - FULL_BOUNDS.minY)
+    );
+  }
+
+  function minScale() { return baseScale() * 0.8; }
+  function maxScale() { return Math.max(baseScale() * 4.2, 2.15); }
+
+  function fitBox(box, padding) {
+    const availableW = Math.max(60, state.pane.w - padding.left - padding.right);
+    const availableH = Math.max(60, state.pane.h - padding.top - padding.bottom);
+    const boxW = Math.max(10, box.maxX - box.minX);
+    const boxH = Math.max(10, box.maxY - box.minY);
+    const targetScale = clamp(Math.min(availableW / boxW, availableH / boxH), minScale(), maxScale());
+    const viewW = state.pane.w / targetScale;
+    const viewH = state.pane.h / targetScale;
+    const centerX = (box.minX + box.maxX) / 2;
+    const centerY = (box.minY + box.maxY) / 2;
+    state.view = {
+      x: centerX - (padding.left + availableW / 2) / targetScale,
+      y: centerY - (padding.top + availableH / 2) / targetScale,
+      w: viewW,
+      h: viewH
+    };
+    applyView();
+  }
+
+  function fitAllView() {
+    state.viewMode = 'all';
+    fitBox(FULL_BOUNDS, allPadding());
+  }
+
+  function routeGeometryPoints() {
+    const points = [];
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    if (from) points.push({ x: from.pin[0], y: from.pin[1] });
+    if (state.route) {
+      state.route.steps.forEach((step) => {
+        (step.points || []).forEach((point) => points.push({ x: point.x, y: point.y }));
+      });
+    }
+    if (to) points.push({ x: to.pin[0], y: to.pin[1] });
+    return points;
+  }
+
+  function fitRouteView() {
+    if (!state.route || state.route.samePlace || state.error) {
+      fitAllView();
+      return;
+    }
+    const points = routeGeometryPoints();
+    if (!points.length) { fitAllView(); return; }
+    state.viewMode = 'route';
+    fitBox(bboxFromXY(points), routePadding());
+  }
+
+  function fitStepView() {
+    if (!state.navActive || !state.route) return;
+    const step = state.route.steps[state.navIndex];
+    if (!step) return;
+    const points = stepPoints(step);
+    if (!points.length) return;
+    const box = bboxFromXY(points);
+    const isNarrow = NARROW_QUERY.matches;
+    let availableBottom = state.pane.h;
+    if (isNarrow) {
+      const sheetRect = els.sidebar.getBoundingClientRect();
+      const mapRect = els.mapWrap.getBoundingClientRect();
+      const sheetTop = sheetRect.top - mapRect.top;
+      if (sheetTop > 120 && sheetTop <= state.pane.h) availableBottom = Math.max(190, sheetTop - 10);
+    }
+    const topPad = 62;
+    const bottomPad = 34;
+    const sidePad = 44;
+    const areaH = Math.max(80, availableBottom - topPad - bottomPad);
+    const areaW = Math.max(80, state.pane.w - sidePad * 2);
+    const boxW = box.maxX - box.minX;
+    const boxH = box.maxY - box.minY;
+    let targetScale;
+    if (points.length === 1 || (boxW < 0.4 && boxH < 0.4)) {
+      targetScale = clamp(Math.max(baseScale() * 1.65, 1.15), minScale(), maxScale());
+    } else {
+      targetScale = clamp(Math.min(areaW / Math.max(18, boxW), areaH / Math.max(18, boxH)), minScale(), maxScale());
+    }
+    const viewW = state.pane.w / targetScale;
+    const viewH = state.pane.h / targetScale;
+    const areaCenterX = sidePad + areaW / 2;
+    const areaCenterY = topPad + areaH / 2;
+    const worldCenterX = (box.minX + box.maxX) / 2;
+    const worldCenterY = (box.minY + box.maxY) / 2;
+    state.view = {
+      x: worldCenterX - areaCenterX / targetScale,
+      y: worldCenterY - areaCenterY / targetScale,
+      w: viewW,
+      h: viewH
+    };
+    state.viewMode = 'step';
+    applyView();
+  }
+
+  function zoomAroundCenter(factor) {
+    const currentScale = scale();
+    const nextScale = clamp(currentScale * factor, minScale(), maxScale());
+    if (Math.abs(nextScale - currentScale) < 0.0001) return;
+    const centerX = state.view.x + state.view.w / 2;
+    const centerY = state.view.y + state.view.h / 2;
+    const nextW = state.pane.w / nextScale;
+    const nextH = state.pane.h / nextScale;
+    state.view = { x: centerX - nextW / 2, y: centerY - nextH / 2, w: nextW, h: nextH };
+    state.viewMode = 'free';
+    applyView();
+    hideTooltip();
+  }
+
+  function handleResize() {
+    if (!state.pane.w) return;
+    const oldScale = scale();
+    const centerX = state.view.x + state.view.w / 2;
+    const centerY = state.view.y + state.view.h / 2;
+    refreshPane();
+    if (state.navActive) {
+      fitStepView();
+    } else if (state.viewMode === 'all') {
+      fitAllView();
+    } else if (state.viewMode === 'route') {
+      fitRouteView();
+    } else {
+      const targetScale = clamp(oldScale, minScale(), maxScale());
+      const viewW = state.pane.w / targetScale;
+      const viewH = state.pane.h / targetScale;
+      state.view = { x: centerX - viewW / 2, y: centerY - viewH / 2, w: viewW, h: viewH };
+      applyView();
+    }
+    updatePopoverPosition();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* SVG 路径与尺寸常量                                                  */
+  /* ------------------------------------------------------------------ */
+
+  function polyD(points) {
+    return points.map((point, index) => `${index ? 'L' : 'M'}${fmt(point[0])} ${fmt(point[1])}`).join(' ') + ' Z';
+  }
+
+  function polylineD(points) {
+    return points.map((point, index) => `${index ? 'L' : 'M'}${fmt(point[0])} ${fmt(point[1])}`).join(' ');
+  }
+
+  function routePathD(points) {
+    if (!points || !points.length) return '';
+    if (points.length === 1) return `M${fmt(points[0].x)} ${fmt(points[0].y)}`;
+    if (points.length === 2) return `M${fmt(points[0].x)} ${fmt(points[0].y)} L${fmt(points[1].x)} ${fmt(points[1].y)}`;
+    let d = `M${fmt(points[0].x)} ${fmt(points[0].y)}`;
+    for (let i = 1; i < points.length - 1; i += 1) {
+      const control = points[i];
+      const next = points[i + 1];
+      const midX = (control.x + next.x) / 2;
+      const midY = (control.y + next.y) / 2;
+      d += ` Q${fmt(control.x)} ${fmt(control.y)} ${fmt(midX)} ${fmt(midY)}`;
+    }
+    const last = points[points.length - 1];
+    d += ` L${fmt(last.x)} ${fmt(last.y)}`;
+    return d;
+  }
+
+  function dedupePoints(points) {
+    const result = [];
+    points.forEach((point) => {
+      const x = Array.isArray(point) ? point[0] : point.x;
+      const y = Array.isArray(point) ? point[1] : point.y;
+      const previous = result[result.length - 1];
+      if (!previous || Math.hypot(x - previous.x, y - previous.y) > 0.02) result.push({ x, y });
+    });
+    return result;
+  }
+
+  function fullRoutePoints() {
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    if (!from || !to || !state.route) return [];
+    const points = [{ x: from.pin[0], y: from.pin[1] }];
+    (state.route.path || []).forEach((point) => points.push({ x: point.x, y: point.y }));
+    points.push({ x: to.pin[0], y: to.pin[1] });
+    return dedupePoints(points);
+  }
+
+  function stepPoints(step) {
+    if (!step) return [];
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    let points = [];
+    if (step.type === 'finish') {
+      points = to ? [{ x: to.pin[0], y: to.pin[1] }] : [];
+    } else {
+      points = (step.points || []).map((point) => ({ x: point.x, y: point.y }));
+      if (step.type === 'depart' && from) points.unshift({ x: from.pin[0], y: from.pin[1] });
+      if (step.type === 'arrive' && to) points.push({ x: to.pin[0], y: to.pin[1] });
+    }
+    return dedupePoints(points);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 静态手绘风地图                                                      */
+  /* ------------------------------------------------------------------ */
+
+  function buildMapBase() {
+    const defs = [];
+    const pad = 900;
+    const bgX = FULL_BOUNDS.minX - pad;
+    const bgY = FULL_BOUNDS.minY - pad;
+    const bgW = (FULL_BOUNDS.maxX - FULL_BOUNDS.minX) + pad * 2;
+    const bgH = (FULL_BOUNDS.maxY - FULL_BOUNDS.minY) + pad * 2;
+
+    defs.push(`<pattern id="mapDots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="4" cy="5" r="1.15" fill="#b9cbb9"/><circle cx="16" cy="15" r="0.9" fill="#c4d3c1"/></pattern>`);
+    defs.push(`<pattern id="grassPattern" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(7)"><rect width="16" height="16" fill="#dfead3"/><path d="M0 4H16 M0 12H16" stroke="#d2e0c4" stroke-width="1.2"/></pattern>`);
+    defs.push(`<linearGradient id="lakeGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bfe3dd"/><stop offset="0.55" stop-color="#9fd2d1"/><stop offset="1" stop-color="#86c1c5"/></linearGradient>`);
+
+    const roadLabels = D.map.roadLabels || [];
+    roadLabels.forEach((label, index) => {
+      const points = label.points || [];
+      if (points.length > 1) {
+        defs.push(`<path id="roadLabelPath-${index}" d="${polylineD(points)}" fill="none"/>`);
+      }
+    });
+
+    const waters = D.map.areas.filter((area) => area.kind === 'water');
+    function areaD(area) {
+      let d = polyD(area.poly);
+      (area.holes || []).forEach((hole) => { d += ' ' + polyD(hole); });
+      return d;
+    }
+    if (waters.length) {
+      defs.push(`<clipPath id="lakeClip">${waters.map((area) => `<path d="${areaD(area)}" fill-rule="evenodd" clip-rule="evenodd"/>`).join('')}</clipPath>`);
+    }
+
+    let markup = `<defs>${defs.join('')}</defs>`;
+    markup += `<g class="map-base" aria-hidden="true">`;
+    markup += `<rect class="map-bg" x="${fmt(bgX)}" y="${fmt(bgY)}" width="${fmt(bgW)}" height="${fmt(bgH)}"/>`;
+    markup += `<rect class="map-dots" x="${fmt(bgX)}" y="${fmt(bgY)}" width="${fmt(bgW)}" height="${fmt(bgH)}" fill="url(#mapDots)"/>`;
+    D.map.bounds.forEach((poly) => {
+      markup += `<path class="map-bound map-bound--halo" d="${polyD(poly)}"/>`;
+      markup += `<path class="map-bound" d="${polyD(poly)}"/>`;
+    });
+
+    let labelsMarkup = '';
+    D.map.areas.forEach((area) => {
+      let areaClass;
+      if (area.kind === 'pitch') {
+        if (area.sport === 'soccer') areaClass = 'area--soccer';
+        else if (area.sport === 'basketball') areaClass = 'area--basketball';
+        else if (area.sport === 'tennis') areaClass = 'area--tennis';
+        else areaClass = 'area--court';
+      } else {
+        areaClass = {
+          sports_centre: 'area--sport',
+          grass: 'area--grass',
+          track: 'area--track',
+          track_inner: 'area--track-inner',
+          forest: 'area--forest',
+          grove: 'area--grove',
+          asphalt: 'area--asphalt',
+          parking: 'area--parking',
+          court_base: 'area--court-base',
+          court_blue: 'area--court-blue',
+          court_small: 'area--court-small',
+          pathway: 'area--pathway',
+          garden_path: 'area--garden-path',
+          plaza: 'area--plaza',
+          plaza_soft: 'area--plaza-soft',
+          terrace: 'area--terrace'
+        }[area.kind] || 'area--sport';
+      }
+      if (area.kind === 'water') {
+        markup += `<path class="lake-water" d="${areaD(area)}" fill="url(#lakeGrad)" fill-rule="evenodd"/>`;
+        const lakeBox = bboxFromXY(area.poly);
+        const cx = (lakeBox.minX + lakeBox.maxX) / 2;
+        const cy = (lakeBox.minY + lakeBox.maxY) / 2;
+        const w = lakeBox.maxX - lakeBox.minX;
+        const h = lakeBox.maxY - lakeBox.minY;
+        if (w > 24 && h > 12) {
+          markup += `<g clip-path="url(#lakeClip)"><ellipse class="lake-ripple" cx="${fmt(cx - w * 0.06)}" cy="${fmt(cy - h * 0.1)}" rx="${fmt(w * 0.18)}" ry="${fmt(Math.max(1.8, h * 0.09))}"/><ellipse class="lake-ripple" cx="${fmt(cx + w * 0.1)}" cy="${fmt(cy + h * 0.13)}" rx="${fmt(w * 0.13)}" ry="${fmt(Math.max(1.4, h * 0.065))}"/></g>`;
+        }
+        return;
+      }
+      markup += `<path class="area ${areaClass}" d="${areaD(area)}" fill-rule="evenodd"/>`;
+      if (area.kind === 'pitch' && area.sport === 'soccer') {
+        const box = bboxFromXY(area.poly);
+        const cx = (box.minX + box.maxX) / 2;
+        const cy = (box.minY + box.maxY) / 2;
+        const w = Math.max(18, (box.maxX - box.minX) * 0.72);
+        const h = Math.max(12, (box.maxY - box.minY) * 0.72);
+        markup += `<g class="soccer-line"><rect x="${fmt(cx - w / 2)}" y="${fmt(cy - h / 2)}" width="${fmt(w)}" height="${fmt(h)}"/><path d="M${fmt(cx)} ${fmt(cy - h / 2)}V${fmt(cy + h / 2)}"/><circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="${fmt(Math.min(w, h) * 0.19)}"/></g>`;
+      }
+    });
+
+    (D.map.roads || []).forEach((road) => {
+      const d = polylineD(road.points || []);
+      if (!d) return;
+      const classes = ['road', road.synthetic ? 'road--synthetic' : `road--${road.kind}`];
+      if (road.kind === 'cycleway') classes.push('road--riverbank');
+      const width = Number(road.width) || 3;
+      markup += `<g class="${classes.join(' ')}" style="--rw:${fmt(width)}px">`;
+      if (!road.synthetic) markup += `<path class="road-casing" d="${d}"/>`;
+      markup += `<path class="road-fill" d="${d}"/>`;
+      markup += `</g>`;
+    });
+
+    roadLabels.forEach((label, index) => {
+      if ((label.points || []).length < 2) return;
+      markup += `<text class="road-label" dy="3"><textPath href="#roadLabelPath-${index}" startOffset="${esc(label.startOffset || '50%')}">${esc(label.text)}</textPath></text>`;
+    });
+
+    (D.map.trees || []).forEach((tree) => {
+      const palette = ['#a9c69d', '#94b68f', '#b6d0a2', '#88ad88', '#aec998'];
+      const fill = palette[(tree.tone || 0) % palette.length];
+      markup += `<circle class="tree" cx="${fmt(tree.x)}" cy="${fmt(tree.y)}" r="${fmt(tree.r || 2.6)}" fill="${fill}"/>`;
+    });
+
+    const labelTargets = { major: 16, minor: 11.5, district: 10, water: 11.5, gate: 10.5 };
+    const labelScale = 1 / Math.max(1, state.view.w);
+    (D.map.labels || []).forEach((label) => {
+      const family = ['district', 'water', 'gate'].includes(label.kind) ? label.kind : (label.kind === 'area' ? 'major' : label.size);
+      const size = label.labelSize ? Math.max(9.5, Number(label.labelSize)) : (labelTargets[family] || 12);
+      const anchor = label.anchor === 'start' ? 'start' : 'middle';
+      labelsMarkup += `<g class="map-label map-label--${family}" data-label-kind="${esc(label.kind)}" data-label-text="${esc(label.text)}" data-label-x="${fmt(label.x)}" data-label-y="${fmt(label.y)}" data-label-size="${fmt(size, 1)}" transform="translate(${fmt(label.x)} ${fmt(label.y)}) scale(${fmt(labelScale, 4)})"><text x="0" y="0" text-anchor="${anchor}" style="font-size:${fmt(size, 1)}px">${esc(label.text)}</text></g>`;
+    });
+    markup += `</g>`;
+
+    markup += `<g class="map-buildings">`;
+    (D.map.buildings || []).forEach((building) => {
+      const place = PLACE_BY_BUILDING.get(building.id);
+      const classes = ['building'];
+      if (place) classes.push(`building--${place.category}`, 'is-place');
+      let d = polyD(building.poly);
+      (building.holes || []).forEach((hole) => { d += ' ' + polyD(hole); });
+      markup += `<path class="${classes.join(' ')}" d="${d}" fill-rule="evenodd" data-building-id="${esc(building.id)}"${place ? ` data-place-id="${esc(place.id)}"` : ''}></path>`;
+    });
+    markup += `</g>`;
+    markup += `<g class="map-labels" aria-hidden="true">${labelsMarkup}</g>`;
+    markup += `<g id="routeLayer"></g><g id="markerLayer"></g><g id="pinLayer"></g><g id="locationLayer"></g>`;
+    els.svg.innerHTML = markup;
+  }
+
+  function renderMarkers() {
+    const markerLayer = $('#markerLayer');
+    if (!markerLayer) return;
+    const k = 1 / scale();
+    markerLayer.innerHTML = D.places.map((place) => {
+      const category = CATEGORY.get(place.category);
+      const label = `${place.title}，${category ? category.label : '校园地点'}，点击查看地点操作`;
+      return `<g class="poi-marker poi-cat-${esc(place.category)}" data-place-id="${esc(place.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})"><circle class="poi-halo" r="12.5"/><circle class="poi-dot" r="4.4"/><circle class="poi-hit" r="17"/></g>`;
+    }).join('');
+  }
+
+  function updateEndpointHighlights() {
+    const originId = isUsingMyLocation() ? null : state.fromId;
+    $$('.building', els.svg).forEach((building) => {
+      const placeId = building.getAttribute('data-place-id');
+      building.classList.toggle('is-origin', Boolean(placeId) && placeId === originId);
+      building.classList.toggle('is-dest', Boolean(placeId) && placeId === state.toId);
+    });
+    $$('.poi-marker', els.svg).forEach((marker) => {
+      const placeId = marker.getAttribute('data-place-id');
+      marker.classList.toggle('is-endpoint', placeId === originId || placeId === state.toId);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 图钉、路线与动态样式                                                */
+  /* ------------------------------------------------------------------ */
+
+  function pinLabelWidth(text) {
+    let width = 0;
+    for (const char of String(text)) {
+      if (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(char)) width += 10.2;
+      else if (char === ' ') width += 3.1;
+      else if (/[ilI.,:;'|]/.test(char)) width += 3.3;
+      else width += 6;
+    }
+    return width;
+  }
+
+  function fitPinLabel(text, maxWidth = 198) {
+    let value = String(text || '');
+    let width = pinLabelWidth(value);
+    while (width > maxWidth && value.length > 4) {
+      value = `${value.slice(0, -2)}…`;
+      width = pinLabelWidth(value);
+    }
+    return { text: value, width };
+  }
+
+  function pinMarkup(place, kind, single = false) {
+    const label = fitPinLabel(place.title, 198);
+    const tagWidth = Math.min(236, Math.max(60, Math.round(label.width + 33)));
+    const isStart = kind === 'start';
+    const classes = single ? 'pin-group start-pin end-pin' : (isStart ? 'pin-group start-pin' : 'pin-group end-pin');
+    const letter = isStart ? '起' : '终';
+    const aria = single
+      ? `起点兼终点：${place.title}，点击查看地点操作`
+      : `${isStart ? '起点' : '终点'}：${place.title}，点击查看地点操作`;
+    const k = 1 / scale();
+    return `<g class="${classes}" data-place-id="${esc(place.id)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})"><circle class="pin-pulse" r="15"/><circle class="pin-marker-bg" r="12.5"/><text class="pin-letter" text-anchor="middle" y="4.2">${letter}</text><g class="pin-tag" transform="translate(0 -56)"><rect class="pin-tag-shadow" x="${-tagWidth / 2}" y="2.5" width="${tagWidth}" height="25" rx="9"/><rect class="pin-tag-bg" x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="25" rx="9"/><circle class="pin-tag-dot" cx="${-tagWidth / 2 + 11.5}" cy="12.5" r="2.5"/><text class="pin-tag-text" x="${-tagWidth / 2 + 19}" y="16.2">${esc(label.text)}</text></g></g>`;
+  }
+
+  function renderPins() {
+    const pinLayer = $('#pinLayer');
+    if (!pinLayer) return;
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    if (!from || !to) { pinLayer.innerHTML = ''; return; }
+    if (from.id === to.id) {
+      pinLayer.innerHTML = pinMarkup(from, 'start', true);
+    } else if (from.id === CURRENT_LOCATION_ID) {
+      // 当前位置由独立的蓝色定位点表示，不再叠一个橙色「起」字图钉。
+      pinLayer.innerHTML = pinMarkup(to, 'end');
+    } else {
+      pinLayer.innerHTML = pinMarkup(from, 'start') + pinMarkup(to, 'end');
+    }
+    updatePinTags();
+  }
+
+  function updatePinTags() {
+    if (!state.route || state.route.samePlace) return;
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    const tag = $('.end-pin .pin-tag', els.svg);
+    if (!from || !to || !tag) return;
+    const screenDistance = Math.hypot(to.pin[0] - from.pin[0], to.pin[1] - from.pin[1]) * scale();
+    const lift = screenDistance < 132 ? -31 : 0;
+    tag.setAttribute('transform', `translate(0 ${-56 + lift})`);
+  }
+
+  function renderLocationLayer() {
+    if (!els.locationLayer) return;
+    if (!state.location.point || (state.location.status !== 'located' && state.location.status !== 'locating')) {
+      els.locationLayer.innerHTML = '';
+      return;
+    }
+    const point = state.location.point;
+    const k = 1 / scale();
+    const usingAsOrigin = isUsingMyLocation();
+    const label = usingAsOrigin ? '起点 · 我的位置' : '我的位置';
+    const tagWidth = Math.min(164, Math.max(84, Math.round(pinLabelWidth(label) + 32)));
+    const rawAccuracy = Number(state.location.accuracy);
+    const accuracyMetres = Number.isFinite(rawAccuracy) && rawAccuracy > 0 ? rawAccuracy : 12;
+    const accuracyRadius = clamp(accuracyMetres, 4, 260);
+    const pos = `translate(${fmt(point.x)} ${fmt(point.y)})`;
+    els.locationLayer.innerHTML = `<g class="my-location-accuracy" transform="${pos}" aria-hidden="true"><circle class="my-location-accuracy__fill" r="${fmt(accuracyRadius)}"/><circle class="my-location-accuracy__ring" r="${fmt(accuracyRadius)}"/></g>`
+      + `<g class="my-location-marker${usingAsOrigin ? ' is-origin' : ''}${state.location.status === 'locating' ? ' is-locating' : ''}" data-location-marker aria-hidden="true" transform="${pos} scale(${fmt(k, 4)})">`
+      + `<circle class="my-location-pulse" r="13"/><circle class="my-location-halo" r="12.5"/><circle class="my-location-dot" r="7.2"/><circle class="my-location-core" r="2.7"/>`
+      + `<g class="my-location-tag" transform="translate(0 -38)"><rect x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="24" rx="9"/><circle cx="${-tagWidth / 2 + 12}" cy="12" r="2.6"/><text x="${-tagWidth / 2 + 19}" y="16">${esc(label)}</text></g></g>`;
+  }
+
+  function updateLocationView() {
+    if (!els.locationLayer || !state.location.point) return;
+    const currentScale = scale();
+    if (!Number.isFinite(currentScale) || currentScale <= 0) return;
+    const point = state.location.point;
+    const k = 1 / currentScale;
+    $$('.my-location-marker', els.locationLayer).forEach((marker) => {
+      marker.setAttribute('transform', `translate(${fmt(point.x)} ${fmt(point.y)}) scale(${fmt(k, 4)})`);
+    });
+  }
+
+  function stopFlowAnimation() {
+    if (flowRaf) window.cancelAnimationFrame(flowRaf);
+    flowRaf = null;
+    flowLast = 0;
+  }
+
+  function tickFlow(timestamp) {
+    flowRaf = null;
+    const flow = $('.route-flow', els.routeLayer);
+    if (!flow || !state.navActive || REDUCED.matches) { flowLast = 0; return; }
+    if (!flowLast) {
+      flowLast = timestamp;
+      flowRaf = window.requestAnimationFrame(tickFlow);
+      return;
+    }
+    const delta = Math.min(52, timestamp - flowLast);
+    flowLast = timestamp;
+    const currentScale = scale();
+    const period = 13.2 / currentScale;
+    flowOffset -= delta * 0.026;
+    if (flowOffset < -period) flowOffset += period;
+    flow.style.strokeDashoffset = fmt(flowOffset, 3);
+    flowRaf = window.requestAnimationFrame(tickFlow);
+  }
+
+  function ensureFlowAnimation() {
+    if (REDUCED.matches) { stopFlowAnimation(); return; }
+    if (flowRaf) return;
+    if (!$('.route-flow', els.routeLayer)) return;
+    flowLast = 0;
+    flowRaf = window.requestAnimationFrame(tickFlow);
+  }
+
+  function styleRoutePaths() {
+    const currentScale = scale();
+    if (!Number.isFinite(currentScale) || currentScale <= 0) return;
+    const widths = { current: 16, casing: 11, line: 6.6, flow: 2.4 };
+    $$('[data-route-part]', els.routeLayer).forEach((path) => {
+      const part = path.getAttribute('data-route-part');
+      const width = widths[part];
+      if (!width) return;
+      path.setAttribute('stroke-width', fmt(width / currentScale, 4));
+      if (part === 'flow') {
+        path.setAttribute('stroke-dasharray', `${fmt(2.4 / currentScale, 4)} ${fmt(10.8 / currentScale, 4)}`);
+        path.style.strokeDashoffset = fmt(flowOffset, 3);
+      }
+    });
+  }
+
+  function renderRouteLayer() {
+    if (!els.routeLayer) return;
+    stopFlowAnimation();
+    if (!state.route || state.route.samePlace || state.error) {
+      els.routeLayer.innerHTML = '';
+      return;
+    }
+    const fullPoints = fullRoutePoints();
+    const fullD = routePathD(fullPoints);
+    if (!fullD) { els.routeLayer.innerHTML = ''; return; }
+    let markup = '';
+    if (state.navActive) {
+      const step = state.route.steps[state.navIndex];
+      const currentPoints = stepPoints(step);
+      const currentD = currentPoints.length > 1 ? routePathD(currentPoints) : '';
+      if (currentD) markup += `<path class="route-current" data-route-part="current" d="${currentD}"/>`;
+      markup += `<path class="route-casing" data-route-part="casing" d="${fullD}"/><path class="route-line" data-route-part="line" d="${fullD}"/>`;
+      if (currentD) markup += `<path class="route-flow" data-route-part="flow" d="${currentD}"/>`;
+    } else {
+      markup += `<path class="route-casing" data-route-part="casing" d="${fullD}"/><path class="route-line" data-route-part="line" d="${fullD}"/>`;
+    }
+    els.routeLayer.innerHTML = markup;
+    styleRoutePaths();
+    ensureFlowAnimation();
+  }
+
+  function styleRoadLabels() {
+    const currentScale = scale();
+    $$('.road-label', els.svg).forEach((label) => {
+      label.style.fontSize = `${fmt(9.5 / currentScale, 3)}px`;
+      label.style.strokeWidth = `${fmt(3 / currentScale, 4)}px`;
+    });
+  }
+
+  function updateScaleBar() {
+    if (!els.scaleBar || !els.scaleLabel) return;
+    const currentScale = scale();
+    const targetWorld = 84 / currentScale;
+    const power = 10 ** Math.floor(Math.log10(Math.max(targetWorld, 0.0001)));
+    const candidates = [1, 2, 5, 10].map((multiple) => multiple * power).filter((value) => value <= targetWorld + 1e-9);
+    const meters = candidates.length ? candidates[candidates.length - 1] : power;
+    els.scaleBar.style.width = `${fmt(meters * currentScale, 2)}px`;
+    if (meters >= 1000) {
+      const km = meters / 1000;
+      els.scaleLabel.textContent = `${fmt(km, km < 10 ? 1 : 0)} km`;
+    } else {
+      els.scaleLabel.textContent = `${fmt(meters, meters < 10 ? 1 : 0)} m`;
+    }
+  }
+
+  function applyView() {
+    els.svg.setAttribute('viewBox', `${fmt(state.view.x, 2)} ${fmt(state.view.y, 2)} ${fmt(state.view.w, 2)} ${fmt(state.view.h, 2)}`);
+    const currentScale = scale();
+    if (!Number.isFinite(currentScale) || currentScale <= 0) return;
+    els.svg.dataset.labelTier = currentScale < 0.38 ? 'far' : (currentScale < 0.65 ? 'mid' : 'full');
+    const k = 1 / currentScale;
+    $$('.poi-marker', els.svg).forEach((marker) => {
+      const place = PLACE.get(marker.getAttribute('data-place-id'));
+      if (place) marker.setAttribute('transform', `translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})`);
+    });
+    $$('.pin-group', els.svg).forEach((pin) => {
+      const place = PLACE.get(pin.getAttribute('data-place-id'));
+      if (place) pin.setAttribute('transform', `translate(${fmt(place.pin[0])} ${fmt(place.pin[1])}) scale(${fmt(k, 4)})`);
+    });
+    $$('.map-label', els.svg).forEach((label) => {
+      const x = Number(label.getAttribute('data-label-x'));
+      const y = Number(label.getAttribute('data-label-y'));
+      label.setAttribute('transform', `translate(${fmt(x)} ${fmt(y)}) scale(${fmt(k, 4)})`);
+    });
+    styleRoutePaths();
+    styleRoadLabels();
+    updatePinTags();
+    updateScaleBar();
+    updatePopoverPosition();
+    updateLocationView();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 手机定位：当前位置、附近地点与出发接驳                              */
+  /* ------------------------------------------------------------------ */
+
+  function blankLocation() {
+    return { status: 'idle', point: null, raw: null, accuracy: null, timestamp: 0, message: '', code: '', auto: false };
+  }
+
+  function locationAccuracyText(accuracy) {
+    const value = Number(accuracy);
+    if (!Number.isFinite(value) || value <= 0) return '定位精度未知';
+    return `定位精度约 ±${Math.max(1, Math.round(value))} m`;
+  }
+
+  function nearbyPlaces(limit = 4) {
+    if (!state.location.point || state.location.status !== 'located') return [];
+    const point = state.location.point;
+    return D.places
+      .map((place) => ({ place, distance: Math.hypot(place.pin[0] - point.x, place.pin[1] - point.y) }))
+      .sort((left, right) => left.distance - right.distance)
+      .slice(0, limit);
+  }
+
+  function syncLocateButton() {
+    if (!els.locateBtn) return;
+    const status = state.location.status;
+    const label = els.locateBtn.querySelector('span');
+    const active = status === 'located' || status === 'locating';
+    els.locateBtn.disabled = status === 'locating';
+    els.locateBtn.classList.toggle('is-loading', status === 'locating');
+    els.locateBtn.classList.toggle('is-located', status === 'located');
+    els.locateBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    els.locateBtn.setAttribute('aria-busy', status === 'locating' ? 'true' : 'false');
+    if (label) label.textContent = status === 'locating' ? '定位中…' : (status === 'located' ? '我的位置' : '定位我');
+    els.locateBtn.setAttribute('aria-label', status === 'locating' ? '正在定位你的位置' : '定位我的位置，查看附近地点');
+    els.locateBtn.title = status === 'located' ? '已定位，点击重新获取位置' : '用手机定位查看我在哪、附近有哪些地点';
+  }
+
+  function locationErrorCopy(code) {
+    switch (code) {
+      case 'PERMISSION_DENIED':
+        return { title: '还没有获得定位权限', text: '请在浏览器或手机的系统设置中允许“首义行”使用位置，然后再试一次。不想开定位也没关系，手动选择起点同样可以规划路线。' };
+      case 'TIMEOUT':
+        return { title: '这次定位等得有点久', text: '可能是室内信号较弱或暂时没有 GPS。可以到窗边或开阔处再试一次，手动选择起点依然可用。' };
+      case 'INSECURE':
+        return { title: '当前页面不能使用定位', text: '浏览器只允许 HTTPS 安全页面获取位置。请通过线上版或手机 App 使用定位；现在仍可手动选择起点规划路线。' };
+      case 'UNSUPPORTED':
+        return { title: '这个浏览器或设备不支持定位', text: '可以换用系统浏览器、手机 App，或直接手动选择起点继续导航。' };
+      case 'POSITION_UNAVAILABLE':
+      default:
+        return { title: '暂时无法获取你的位置', text: '请确认手机已打开定位服务（GPS），或稍后再试。也可以先手动选择起点，校内路线规划不受影响。' };
+    }
+  }
+
+  function normalizeLocationError(caught) {
+    const code = caught && caught.code != null ? String(caught.code).toUpperCase() : '';
+    const message = String((caught && caught.message) || caught || '').toLowerCase();
+    if (code === 'PERMISSION_DENIED' || code === '1' || /permission|denied|not authori[sz]ed|not allowed|location.*disabled|disabled.*location/.test(message)) return 'PERMISSION_DENIED';
+    if (code === 'TIMEOUT' || code === '3' || /timeout|timed out/.test(message)) return 'TIMEOUT';
+    if (code === 'UNSUPPORTED') return 'UNSUPPORTED';
+    if (code === 'INSECURE') return 'INSECURE';
+    return 'POSITION_UNAVAILABLE';
+  }
+
+  function renderLocationPanel(options = {}) {
+    if (!els.locationPanel) return;
+    const location = state.location;
+    if (location.status === 'idle') {
+      els.locationPanel.hidden = true;
+      els.locationPanel.innerHTML = '';
+      return;
+    }
+    els.locationPanel.hidden = false;
+    const closeButton = `<button class="location-card__close" id="locationClearBtn" type="button" aria-label="收起并清除定位" title="收起定位">${icon('close')}</button>`;
+    const head = (title, subtitle = '') => `<header class="location-card__head"><div><p class="location-card__kicker">${icon('locate')}<span>我的位置</span></p><h3>${esc(title)}</h3>${subtitle ? `<p class="location-card__sub">${esc(subtitle)}</p>` : ''}</div>${closeButton}</header>`;
+    let markup = '';
+    if (location.status === 'locating') {
+      markup = `<div class="location-state location-state--loading">${head(location.auto ? '正在定位你所在的校区…' : '正在寻找你的位置…')}<div class="location-loading"><span class="location-spinner" aria-hidden="true"></span><p>正在向手机获取位置，请留意系统的授权提示。首次定位可能需要几秒。</p></div></div>`;
+    } else if (location.status === 'located' && location.point) {
+      const accuracy = Number(location.accuracy);
+      const weak = Number.isFinite(accuracy) && accuracy > 100;
+      const usingLocation = isUsingMyLocation();
+      const nearby = nearbyPlaces(4);
+      markup = `<div class="location-state location-state--ready">${head('找到你了', `已定位 · 位于${CAMPUS_LABELS[CAMPUS]}`)}`;
+      markup += `<div class="location-summary"><span class="location-chip">${icon('check')}<span>地图上的蓝点就是你</span></span><span class="location-accuracy${weak ? ' is-weak' : ''}">${esc(locationAccuracyText(accuracy))}</span></div>`;
+      markup += `<p class="location-hint">${weak ? '当前信号较弱，蓝点和距离可能有较大偏差，请以现场位置为准。' : '浅蓝色范围表示定位精度；附近距离为直线距离，步行路线由校园示意路网估算。'}</p>`;
+      markup += `<div class="location-actions"><button class="location-primary${usingLocation ? ' is-active' : ''}" id="useMyLocationBtn" type="button" aria-pressed="${usingLocation ? 'true' : 'false'}">${icon('route')}<span>${usingLocation ? '已从当前位置出发' : '从当前位置出发'}</span>${icon('right')}</button><button class="location-link" id="locationRetryBtn" type="button">${icon('locate')}<span>重新定位</span></button></div>`;
+      markup += `<div class="nearby-block"><div class="nearby-head"><h4>附近地点</h4><span>距你 · 直线距离</span></div><div class="nearby-list">`;
+      markup += nearby.map(({ place, distance }) => {
+        const category = CATEGORY.get(place.category);
+        return `<button class="nearby-place${usingLocation && place.id === state.toId ? ' is-destination' : ''}" type="button" data-nearby-id="${esc(place.id)}" title="${usingLocation ? '从当前位置步行前往' : '从当前起点步行前往'}${esc(place.title)}"><span class="nearby-place__icon cat-${esc(place.category)}" aria-hidden="true">${CAT_GLYPH[place.category] || '校'}</span><span class="nearby-place__text"><strong>${esc(place.title)}</strong><small>${esc(category ? category.label : '校园地点')}</small></span><span class="nearby-place__distance">约 ${esc(compactDistance(distance))}</span></button>`;
+      }).join('');
+      markup += `</div></div>`;
+      markup += `<p class="location-privacy">${icon('info')}<span>只在你的设备上把经纬度换到校园地图，不会上传位置。</span></p></div>`;
+    } else if (location.status === 'outside') {
+      const nearestId = location.nearestCampus;
+      const nearestName = nearestId ? CAMPUS_LABELS[nearestId] : '已收录的校区';
+      const nearestDistance = Number(location.nearestDistance);
+      const distanceText = Number.isFinite(nearestDistance) ? `，直线距离最近约 ${compactDistance(nearestDistance)}` : '';
+      markup = `<div class="location-state location-state--notice">${head('还没有进入已收录的校园')}<div class="location-message">${icon('locate')}<p>当前定位不在武昌或嘉鱼校区的示意地图范围内${nearestName ? `（最近的${nearestName}${distanceText}）` : ''}。为了不把蓝点画错地方，这次只显示说明，不在校园地图上标点。</p></div><div class="location-actions"><button class="location-link location-retry" id="locationRetryBtn" type="button">${icon('locate')}<span>重新定位</span></button><button class="location-manual" id="locationManualBtn" type="button">${icon('search')}<span>手动选起点</span></button></div></div>`;
+    } else if (location.status === 'error') {
+      const copy = locationErrorCopy(location.code);
+      markup = `<div class="location-state location-state--error">${head(copy.title)}<div class="location-message">${icon('locate')}<p>${esc(copy.text)}</p></div><div class="location-actions"><button class="location-primary location-retry" id="locationRetryBtn" type="button">${icon('locate')}<span>再试一次</span></button><button class="location-manual" id="locationManualBtn" type="button">${icon('search')}<span>手动选起点</span></button></div></div>`;
+    }
+    els.locationPanel.innerHTML = markup;
+    if (options.reveal) {
+      window.requestAnimationFrame(() => {
+        try { els.locationPanel.scrollIntoView({ block: 'nearest', behavior: REDUCED.matches ? 'auto' : 'smooth' }); } catch (caught) { /* 老浏览器忽略平滑滚动 */ }
+      });
+    }
+  }
+
+  function updateLocationUi(options = {}) {
+    syncLocateButton();
+    renderLocationLayer();
+    renderLocationPanel(options);
+  }
+
+  async function requestCurrentPosition(options = {}) {
+    // 手动定位/重新定位要求拿到新读数；不要复用上一次缓存的精度和坐标。
+    const maximumAge = options.fresh ? 0 : 10000;
+    const capacitor = window.Capacitor;
+    const plugin = capacitor && capacitor.Plugins ? capacitor.Plugins.Geolocation : null;
+    if (plugin && typeof plugin.getCurrentPosition === 'function') {
+      let permission = await plugin.checkPermissions();
+      if (permission.location !== 'granted' && permission.coarseLocation !== 'granted') {
+        permission = await plugin.requestPermissions();
+      }
+      if (permission.location !== 'granted' && permission.coarseLocation !== 'granted') {
+        const denied = new Error('位置权限未授予');
+        denied.code = 'PERMISSION_DENIED';
+        throw denied;
+      }
+      return plugin.getCurrentPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge });
+    }
+    if (!navigator.geolocation) {
+      const unsupported = new Error('浏览器不支持定位');
+      unsupported.code = 'UNSUPPORTED';
+      throw unsupported;
+    }
+    if (window.isSecureContext === false) {
+      const insecure = new Error('当前页面不是安全上下文');
+      insecure.code = 'INSECURE';
+      throw insecure;
+    }
+    return new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge });
+    });
+  }
+
+  function detectCampusAt(latitude, longitude) {
+    const nearest = Geo.nearestCampus(latitude, longitude);
+    const order = [nearest.campus, ...Object.keys(CAMPUS_BOUNDS).filter((id) => id !== nearest.campus)];
+    for (const campusId of order) {
+      if (!CAMPUS_DATA[campusId]) continue;
+      const point = Geo.fromLatLng(campusId, latitude, longitude);
+      const box = CAMPUS_BOUNDS[campusId];
+      if (point.x >= box.minX - LOCATION_OUTSIDE_MARGIN && point.x <= box.maxX + LOCATION_OUTSIDE_MARGIN
+        && point.y >= box.minY - LOCATION_OUTSIDE_MARGIN && point.y <= box.maxY + LOCATION_OUTSIDE_MARGIN) {
+        return { campus: campusId, point, nearest };
+      }
+    }
+    return { campus: null, point: null, nearest };
+  }
+
+  function focusLocationView(point) {
+    if (!point) return;
+    refreshPane();
+    let availableBottom = state.pane.h;
+    if (NARROW_QUERY.matches) {
+      const sheetRect = els.sidebar.getBoundingClientRect();
+      const mapRect = els.mapWrap.getBoundingClientRect();
+      const sheetTop = sheetRect.top - mapRect.top;
+      if (sheetTop > 120 && sheetTop <= state.pane.h) availableBottom = Math.max(190, sheetTop - 12);
+    }
+    const topPad = 42;
+    const bottomPad = 36;
+    const sidePad = 30;
+    const areaH = Math.max(90, availableBottom - topPad - bottomPad);
+    const areaW = Math.max(90, state.pane.w - sidePad * 2);
+    const targetScale = clamp(Math.max(scale(), baseScale() * 2, 1), minScale(), maxScale());
+    const areaCenterX = sidePad + areaW / 2;
+    const areaCenterY = topPad + areaH / 2;
+    state.view = {
+      x: point.x - areaCenterX / targetScale,
+      y: point.y - areaCenterY / targetScale,
+      w: state.pane.w / targetScale,
+      h: state.pane.h / targetScale
+    };
+    state.viewMode = 'free';
+    applyView();
+  }
+
+  function failLocation(caught) {
+    const code = normalizeLocationError(caught);
+    const hadLocationAsOrigin = state.fromMode === 'location';
+    state.location = { ...blankLocation(), status: 'error', code, message: String((caught && caught.message) || '') };
+    if (hadLocationAsOrigin) state.fromMode = 'place';
+    if (hadLocationAsOrigin) {
+      computeRoute({ fit: null });
+    }
+    updateLocationUi({ reveal: true });
+    const copy = locationErrorCopy(code);
+    setLive(`${copy.title}。${hadLocationAsOrigin ? '已恢复到之前选择的起点，' : ''}可手动选择起点规划路线。`);
+  }
+
+  function switchCampusForLocation(detected, latitude, longitude, accuracy) {
+    try { window.sessionStorage.setItem(AUTO_LOCATE_STORAGE, '1'); } catch (caught) { /* 禁用存储时用 URL 标记兜底 */ }
+    state.location = { ...blankLocation(), status: 'locating', auto: true, raw: { latitude, longitude, accuracy } };
+    updateLocationUi();
+    const target = detected.campus === 'jiayu' ? './index.html?campus=jiayu&locate=1' : './index.html?locate=1';
+    setLive(`定位显示你在${CAMPUS_LABELS[detected.campus]}，正在切换校区并重新定位。`);
+    window.setTimeout(() => { window.location.replace(target); }, 260);
+  }
+
+  function applyLocationPosition(position) {
+    const coords = position && position.coords;
+    const latitude = coords ? Number(coords.latitude) : NaN;
+    const longitude = coords ? Number(coords.longitude) : NaN;
+    const accuracy = coords ? Number(coords.accuracy) : NaN;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      failLocation({ code: 'POSITION_UNAVAILABLE', message: 'invalid coordinates' });
+      return;
+    }
+    const detected = detectCampusAt(latitude, longitude);
+    if (!detected.campus) {
+      const previousFromMode = state.fromMode;
+      state.location = {
+        ...blankLocation(),
+        status: 'outside',
+        raw: { latitude, longitude, accuracy },
+        accuracy: Number.isFinite(accuracy) ? accuracy : null,
+        timestamp: Date.now(),
+        nearestCampus: detected.nearest ? detected.nearest.campus : '',
+        nearestDistance: detected.nearest ? detected.nearest.distance : NaN
+      };
+      if (previousFromMode === 'location') {
+        state.fromMode = 'place';
+        computeRoute({ fit: null });
+      }
+      updateLocationUi({ reveal: true });
+      const nearestName = detected.nearest ? CAMPUS_LABELS[detected.nearest.campus] : '校园';
+      const distance = detected.nearest ? formatDistance(detected.nearest.distance) : '';
+      setLive(`当前位置不在已收录的校园地图范围内，最近的${nearestName}直线距离约${distance}。已保留手动选起点的功能。`);
+      return;
+    }
+    if (detected.campus !== CAMPUS) {
+      switchCampusForLocation(detected, latitude, longitude, accuracy);
+      return;
+    }
+    const wasUsingLocation = state.fromMode === 'location';
+    state.location = {
+      ...blankLocation(),
+      status: 'located',
+      point: detected.point,
+      raw: { latitude, longitude, accuracy },
+      accuracy: Number.isFinite(accuracy) ? accuracy : null,
+      timestamp: Date.now()
+    };
+    if (wasUsingLocation) {
+      computeRoute({ fit: 'route' });
+      updateLocationUi({ reveal: true });
+    } else {
+      updateLocationUi({ reveal: true });
+      focusLocationView(detected.point);
+    }
+    setLive(`已定位：位于${CAMPUS_LABELS[CAMPUS]}，${locationAccuracyText(accuracy)}。可在定位卡片里查看附近地点，或从当前位置出发。`);
+  }
+
+  async function locateMe() {
+    if (state.navActive) exitNavigation({ restoreFocus: false });
+    const requestId = ++state.locationRequestId;
+    const previous = state.location;
+    state.location = { ...previous, status: 'locating', message: '', code: '', auto: false };
+    updateLocationUi({ reveal: true });
+    setLive('正在获取你的位置，请留意授权提示。');
+    try {
+      const position = await requestCurrentPosition({ fresh: true });
+      if (requestId !== state.locationRequestId) return;
+      applyLocationPosition(position);
+    } catch (caught) {
+      if (requestId !== state.locationRequestId) return;
+      failLocation(caught);
+    }
+  }
+
+  function clearLocation() {
+    state.locationRequestId += 1;
+    const wasUsingLocation = state.fromMode === 'location';
+    state.location = blankLocation();
+    if (wasUsingLocation) {
+      state.fromMode = 'place';
+      computeRoute({ fit: 'route' });
+    }
+    updateLocationUi();
+    setLive('已清除定位点和定位范围。');
+  }
+
+  function useMyLocationAsOrigin() {
+    if (state.location.status !== 'located' || !state.location.point) return;
+    if (state.fromMode === 'location') {
+      setLive('起点已经是“我的位置”。');
+      return;
+    }
+    if (state.navActive) endNavigationState();
+    state.fromMode = 'location';
+    computeRoute({ fit: 'route' });
+    announceRoute();
+  }
+
+  function chooseNearbyPlace(placeId) {
+    const place = PLACE.get(placeId);
+    if (!place || state.location.status !== 'located' || !state.location.point) return;
+    if (state.navActive) endNavigationState();
+    state.fromMode = 'location';
+    state.toId = place.id;
+    computeRoute({ fit: 'route' });
+    announceRoute();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 地点选择器                                                          */
+  /* ------------------------------------------------------------------ */
+
+  function normalize(value) {
+    return String(value == null ? '' : value).toLowerCase().replace(/\s+/g, '');
+  }
+
+  function renderChips() {
+    els.pickerChips.innerHTML = D.categories.map((category) => `<button type="button" class="picker-chip" data-category="${esc(category.id)}" aria-pressed="${category.id === state.pickerCategory ? 'true' : 'false'}">${esc(category.label)}</button>`).join('');
+  }
+
+  function placeMatchesQuery(place, tokens) {
+    if (!tokens.length) return true;
+    const category = CATEGORY.get(place.category);
+    const haystack = normalize([
+      place.title, place.fullName, place.category, category ? category.label : '',
+      place.description, place.fact, ...(place.aliases || [])
+    ].join('|'));
+    return tokens.every((token) => haystack.includes(token));
+  }
+
+  function renderPickerList() {
+    const tokens = state.pickerQuery.toLowerCase().split(/\s+/).map(normalize).filter(Boolean);
+    const filtered = D.places.filter((place) => {
+      if (state.pickerCategory !== 'all' && place.category !== state.pickerCategory) return false;
+      return placeMatchesQuery(place, tokens);
+    });
+    const locationIsOrigin = isUsingMyLocation();
+    const locationReady = state.location.status === 'located' && Boolean(state.location.point);
+    const locationOption = state.pickerTarget === 'from' && locationReady
+      ? `<li><button type="button" class="picker-option picker-option--location${locationIsOrigin ? ' is-current' : ''}" data-pick-my-location><span class="picker-option__icon picker-option__icon--location" aria-hidden="true">${icon('locate')}</span><span class="picker-option__text"><span class="picker-option__name">我的位置</span><span class="picker-option__sub">当前定位 · ${esc(locationAccuracyText(state.location.accuracy))}</span></span><span class="picker-option__badge">${state.fromMode === 'location' ? '当前起点' : '使用定位'}</span></button></li>`
+      : '';
+    els.pickerCount.textContent = state.pickerQuery.trim() || state.pickerCategory !== 'all'
+      ? `找到 ${filtered.length} 个地点`
+      : `共 ${filtered.length} 个地点`;
+    if (!filtered.length) {
+      els.pickerList.innerHTML = locationOption + `<li class="picker-empty"><span class="picker-empty-mark" aria-hidden="true">${icon('search')}</span><strong>没有找到这个地点</strong><p>试试更短的关键词，或切换到“全部”分类。</p></li>`;
+      return;
+    }
+    els.pickerList.innerHTML = locationOption + filtered.map((place) => {
+      const category = CATEGORY.get(place.category);
+      const currentAsFrom = !locationIsOrigin && place.id === state.fromId;
+      const currentAsTo = place.id === state.toId;
+      let badge = '';
+      if (state.pickerTarget === 'from') {
+        if (currentAsFrom) badge = '当前起点';
+        else if (currentAsTo) badge = '当前终点';
+      } else {
+        if (currentAsTo) badge = '当前终点';
+        else if (currentAsFrom) badge = '当前起点';
+      }
+      const subtitle = `${category ? category.label : '校园地点'} · ${place.fact || place.description || place.fullName || ''}`;
+      return `<li><button type="button" class="picker-option${badge ? ' is-current' : ''}" data-pick-id="${esc(place.id)}"><span class="picker-option__icon cat-${esc(place.category)}" aria-hidden="true">${CAT_GLYPH[place.category] || '校'}</span><span class="picker-option__text"><span class="picker-option__name">${esc(place.title)}</span><span class="picker-option__sub">${esc(subtitle)}</span></span>${badge ? `<span class="picker-option__badge">${esc(badge)}</span>` : ''}</button></li>`;
+    }).join('');
+  }
+
+  function openPicker(which) {
+    state.pickerTarget = which === 'to' ? 'to' : 'from';
+    state.pickerCategory = 'all';
+    state.pickerQuery = '';
+    state.pickerOpener = document.activeElement;
+    els.pickerTitle.textContent = state.pickerTarget === 'from' ? '起点在哪里？' : '终点去哪里？';
+    els.pickerSearch.value = '';
+    els.pickerClearBtn.hidden = true;
+    renderChips();
+    renderPickerList();
+    if (typeof els.pickerDialog.showModal === 'function') {
+      if (!els.pickerDialog.open) els.pickerDialog.showModal();
+    } else {
+      els.pickerDialog.setAttribute('open', '');
+    }
+    window.requestAnimationFrame(() => els.pickerSearch.focus());
+  }
+
+  function pickDestination(placeId) {
+    const place = PLACE.get(placeId);
+    if (!place) return;
+    const which = state.pickerTarget;
+    if (els.pickerDialog.open) els.pickerDialog.close();
+    const changed = applyEndpointChoice(which, place.id);
+    if (changed) {
+      announceRoute();
+    } else {
+      setLive(`${place.title}已经是${which === 'from' ? '起点' : '终点'}。`);
+    }
+    const field = which === 'from' ? els.fromField : els.toField;
+    window.requestAnimationFrame(() => field.focus({ preventScroll: true }));
+  }
+
+  function applyEndpointChoice(which, placeId) {
+    const key = which === 'from' ? 'fromId' : 'toId';
+    const otherKey = which === 'from' ? 'toId' : 'fromId';
+    const fromWasLocation = which === 'from' && state.fromMode === 'location';
+    if (!fromWasLocation && state[key] === placeId) return false;
+    if (state.navActive) endNavigationState();
+    const skipSwap = which === 'to' && state.fromMode === 'location';
+    if (which === 'from') state.fromMode = 'place';
+    if (!skipSwap && state[otherKey] === placeId) state[otherKey] = state[key];
+    state[key] = placeId;
+    computeRoute({ fit: 'route' });
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 计划结果与模式                                                      */
+  /* ------------------------------------------------------------------ */
+
+  function buildModeTabs() {
+    els.modeTabs.innerHTML = Object.values(Nav.MODES).map((mode) => `<button type="button" class="mode-tab" data-mode-id="${esc(mode.id)}" aria-pressed="false">${icon(MODE_ICON[mode.id] || 'route')}<span>${esc(mode.label)}</span></button>`).join('');
+  }
+
+  function syncModeTabs() {
+    $$('.mode-tab', els.modeTabs).forEach((tab) => {
+      const active = tab.getAttribute('data-mode-id') === state.modeId;
+      tab.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const mode = Nav.MODES[state.modeId];
+    if (mode) els.modeHint.textContent = mode.hint;
+  }
+
+  function syncEndpointLabels() {
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    if (from) {
+      const isLocation = from.id === CURRENT_LOCATION_ID;
+      els.fromValue.textContent = from.title;
+      els.fromField.classList.toggle('is-my-location', isLocation);
+      els.fromField.setAttribute('aria-label', isLocation ? '起点：我的位置（当前定位）。点击可改选其他起点' : `起点：${from.title}。点击更换起点`);
+      els.fromField.title = isLocation ? '当前定位起点，点击可改选地点' : (from.fullName || from.title);
+    }
+    if (to) {
+      els.toValue.textContent = to.title;
+      els.toField.setAttribute('aria-label', `终点：${to.title}。点击更换终点`);
+      els.toField.title = to.fullName || to.title;
+    }
+    const usingLocation = Boolean(from && from.id === CURRENT_LOCATION_ID);
+    els.swapBtn.disabled = usingLocation;
+    els.swapBtn.title = usingLocation ? '从当前位置出发时不能直接交换起终点' : '交换起终点';
+    els.swapBtn.setAttribute('aria-label', usingLocation ? '从当前位置出发时不能直接交换起终点，可点选起点手动更换' : '交换起点和终点');
+  }
+
+  function alternativeForRoute() {
+    const route = state.route;
+    if (!route) return null;
+    const candidates = state.compare.filter((item) => item.modeId !== state.modeId);
+    if (state.modeId !== 'shade') {
+      const shade = candidates.find((item) => item.modeId === 'shade');
+      if (shade && shade.shadePct >= route.shadePct + 2 && shade.minutes - route.minutes <= 6) {
+        return { kind: 'shade', info: shade };
+      }
+    }
+    if (state.modeId !== 'shortest') {
+      const shortest = candidates.find((item) => item.modeId === 'shortest');
+      if (shortest && shortest.distance < route.distance - 1) {
+        return { kind: 'shortest', info: shortest };
+      }
+    }
+    return null;
+  }
+
+  function alternativeMarkup() {
+    const alert = alternativeForRoute();
+    if (!alert) {
+      const modes = state.compare;
+      const same = modes.length > 1 && Math.max(...modes.map((mode) => mode.distance)) - Math.min(...modes.map((mode) => mode.distance)) < 1.5;
+      const text = same
+        ? '<b>三种走法里程相近</b> 沿当前路线出发就好，沿途也有树荫可歇脚。'
+        : '<b>当前已是省心的走法</b> 已兼顾距离与沿途树荫，安心出发吧。';
+      return `<div class="alt-row alt-row--same">${icon('check')}<div class="alt-row__text">${text}</div></div>`;
+    }
+    const info = alert.info;
+    let text;
+    let label;
+    if (alert.kind === 'shade') {
+      const extraDistance = Math.max(1, Math.round(info.distance - state.route.distance));
+      const extraShade = Math.max(1, Math.round(info.shadePct - state.route.shadePct));
+      text = `<b>还有更荫的走法</b> 多走约 ${extraDistance} m，树荫覆盖多 ${extraShade}%。`;
+      label = '走林荫这条';
+    } else {
+      const saved = Math.max(1, Math.round(state.route.distance - info.distance));
+      text = `<b>想少走一点？</b> 最短路线少走约 ${saved} m，约 ${info.minutesText}。`;
+      label = '走最短这条';
+    }
+    return `<div class="alt-row">${icon(alert.kind === 'shade' ? 'leaf' : 'clock')}<div class="alt-row__text">${text}</div><button type="button" class="alt-row__btn" data-alt-mode="${esc(info.modeId)}">${label}${icon('right')}</button></div>`;
+  }
+
+  function stepDetail(step) {
+    if (step.detail) return step.detail;
+    if (step.type === 'depart') return '调整好心情，沿着指引出发。';
+    if (step.type === 'arrive') return '目的地就在眼前，留意脚下台阶。';
+    if (step.type === 'finish') return '一路辛苦，愿你在这里度过愉快的时光。';
+    return '沿步道继续前行，留意来往行人。';
+  }
+
+  function stepIconSvg(step) {
+    const name = STEP_ICON[step.type] || 'up';
+    const rotate = step.type === 'walk' && Number.isFinite(step.bearing)
+      ? ` style="transform:rotate(${fmt(step.bearing, 1)}deg)"`
+      : '';
+    return icon(name, rotate);
+  }
+
+  function stepMarkup(step, index) {
+    const classes = ['step', `step--${step.type}`];
+    if (step.type === 'walk' && step.shade >= 0.62) classes.push('step--shady');
+    const distance = step.distance > 0.05 ? `<span class="step__distance">${esc(formatDistance(step.distance))}</span>` : '';
+    return `<li class="${classes.join(' ')}" data-step-index="${index}" role="button" tabindex="0" aria-label="第 ${index + 1} 步：${esc(step.title)}。点击从这里开始导航"><span class="step__icon" aria-hidden="true">${stepIconSvg(step)}</span><div class="step__body"><div class="step__title">${esc(step.title)}</div><div class="step__detail">${esc(stepDetail(step))}</div></div>${distance}</li>`;
+  }
+
+  function renderEmptyResult() {
+    const samePlace = state.fromMode !== 'location' && state.fromId === state.toId;
+    const title = state.error ? '暂时没有找到合适的步行路线' : (samePlace ? '起点和终点是同一个地方' : '这两个地点之间暂时没有步行路线');
+    const text = state.error
+      ? '请换一个起点或终点再试试看。如果问题一直出现，可以刷新页面重新加载地图。'
+      : '换一个目的地，或者先回到地图上逛逛校园吧。';
+    return `<div class="result-empty"><span class="result-empty__dots" aria-hidden="true"><i></i><i></i><i></i></span><strong>${esc(title)}</strong><p>${esc(text)}</p><button type="button" data-empty-action="to">换个目的地</button></div>`;
+  }
+
+  function renderResult() {
+    const route = state.route;
+    if (!route || state.error || route.samePlace) {
+      els.resultMount.innerHTML = renderEmptyResult();
+      return;
+    }
+    const minutes = splitMeasure(route.minutesText);
+    const distance = splitMeasure(route.distanceText);
+    const steps = route.steps || [];
+    const shown = state.expanded ? steps : steps.slice(0, 3);
+    const shadeNote = route.shadePct >= 70 ? '树荫相伴' : (route.shadePct >= 40 ? '部分路段有树荫' : '树荫较少，注意防晒');
+    const metaBits = [];
+    if (Number.isFinite(route.calories)) metaBits.push(`约 ${fmt(route.calories, 0)} 千卡`);
+    if (route.pathLength != null) metaBits.push('路线为步行估算');
+    let markup = `<div class="result">`;
+    if (route.fromCurrentLocation) {
+      markup += `<div class="route-origin-note">${icon('locate')}<span>从你的当前位置出发 · 首段按定位点接驳到附近步道，为示意距离，请以现场通行道路为准。</span></div>`;
+    }
+    markup += `<div class="metrics">`;
+    markup += `<div class="metric metric--distance"><span class="metric__label">全程</span><span class="metric__value">${esc(distance.value)}<small>${esc(distance.unit)}</small></span></div>`;
+    markup += `<div class="metric"><span class="metric__label">慢走约</span><span class="metric__value">${esc(minutes.value)}<small>${esc(minutes.unit)}</small></span></div>`;
+    markup += `<div class="metric metric--shade"><span class="metric__label">树荫覆盖</span><span class="metric__value">${esc(route.shadePct)}<small>%</small></span><span class="metric__sub">${esc(shadeNote)}</span></div>`;
+    markup += `</div>`;
+    markup += `<div class="route-meta"><span>${esc(metaBits.join(' · '))}</span><span>${steps.length} 个步骤</span></div>`;
+    markup += alternativeMarkup();
+    markup += `<div class="steps-head"><h3>步行指引</h3><span>点按任意一步，从那里开始导航</span></div>`;
+    markup += `<ol class="steps-list" id="stepsList">${shown.map((step, index) => stepMarkup(step, index)).join('')}</ol>`;
+    if (steps.length > 3) {
+      markup += `<button type="button" class="steps-more" data-more-steps aria-expanded="${state.expanded ? 'true' : 'false'}">${state.expanded ? '收起步骤' : `展开全部 ${steps.length} 步`}${icon('chevron')}</button>`;
+    }
+    markup += `</div>`;
+    els.resultMount.innerHTML = markup;
+  }
+
+  function updateStartButton() {
+    const canGo = Boolean(state.route && !state.error && !state.route.samePlace && state.route.steps && state.route.steps.length);
+    els.startNavBtn.disabled = !canGo;
+    if (canGo) {
+      els.startNavSub.textContent = `共 ${state.route.steps.length} 步 · 预计 ${state.route.minutesText}`;
+    } else {
+      els.startNavSub.textContent = state.fromMode !== 'location' && state.fromId === state.toId ? '起点与终点相同，换一个目的地吧' : '选好起终点，规划一条步行路线';
+    }
+  }
+
+  function announceRoute() {
+    const from = originPlace();
+    const to = PLACE.get(state.toId);
+    if (!from || !to) return;
+    if (state.error || !state.route) {
+      setLive(`从${from.title}到${to.title}暂时没有找到步行路线。`);
+    } else if (state.route.samePlace) {
+      setLive('起点和终点是同一个地方，请更换其中一个。');
+    } else {
+      setLive(`已规划从${from.title}到${to.title}的路线：全程${state.route.distanceText}，约${state.route.minutesText}，树荫覆盖${state.route.shadePct}%，共${state.route.steps.length}步。`);
+    }
+  }
+
+  function computeRoute(options = {}) {
+    const fit = options.fit || null;
+    let route = null;
+    let error = null;
+    let compare = [];
+    try {
+      if (isUsingMyLocation()) {
+        route = Nav.planRouteFromPoint(state.location.point, state.toId, state.modeId);
+        compare = typeof Nav.compareModesFromPoint === 'function'
+          ? (Nav.compareModesFromPoint(state.location.point, state.toId) || [])
+          : [];
+      } else {
+        route = Nav.planRoute(state.fromId, state.toId, state.modeId);
+        compare = Nav.compareModes(state.fromId, state.toId) || [];
+      }
+    } catch (caught) {
+      error = caught;
+      console.error('路线规划失败：', caught);
+    }
+    state.route = route;
+    state.error = error;
+    state.compare = compare;
+    state.expanded = false;
+    syncModeTabs();
+    syncEndpointLabels();
+    updateEndpointHighlights();
+    renderPins();
+    renderRouteLayer();
+    renderResult();
+    updateStartButton();
+    updateLocationUi();
+    if (fit === 'all') {
+      fitAllView();
+    } else if (fit === 'route') {
+      if (route && !route.samePlace && !error) fitRouteView();
+      else fitAllView();
+    } else {
+      applyView();
+    }
+  }
+
+  function setMode(modeId, refocus = false) {
+    if (!Nav.MODES[modeId] || state.modeId === modeId) return;
+    if (state.navActive) endNavigationState();
+    state.modeId = modeId;
+    computeRoute({ fit: null });
+    announceRoute();
+    if (refocus) {
+      const tab = $(`.mode-tab[data-mode-id="${modeId}"]`, els.modeTabs);
+      if (tab) tab.focus({ preventScroll: true });
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 地点弹层与提示                                                      */
+  /* ------------------------------------------------------------------ */
+
+  function showTooltip(place, clientX, clientY) {
+    if (!place || state.popoverId) { hideTooltip(); return; }
+    const wrapRect = els.mapWrap.getBoundingClientRect();
+    if (tooltipPlaceId !== place.id) {
+      tooltipPlaceId = place.id;
+      const category = CATEGORY.get(place.category);
+      els.tooltip.innerHTML = `<span>${esc(place.title)}</span><small>${esc(category ? category.label : '校园地点')} · 点击可设为起终点</small>`;
+    }
+    els.tooltip.hidden = false;
+    els.tooltip.style.left = `${clientX - wrapRect.left}px`;
+    els.tooltip.style.top = `${clientY - wrapRect.top}px`;
+  }
+
+  function hideTooltip() {
+    if (els.tooltip) els.tooltip.hidden = true;
+    tooltipPlaceId = null;
+  }
+
+  function showPopover(placeId, anchor, moveFocus = true) {
+    const place = PLACE.get(placeId);
+    if (!place) return;
+    hideTooltip();
+    state.popoverId = placeId;
+    state.popoverAnchor = anchor || null;
+    state.popoverOpener = anchor || document.activeElement;
+    const category = CATEGORY.get(place.category);
+    const isOrigin = state.fromId === placeId;
+    const isDestination = state.toId === placeId;
+    let flag = '';
+    if (isOrigin && isDestination) flag = '起点 · 终点';
+    else if (isOrigin) flag = '当前起点';
+    else if (isDestination) flag = '当前终点';
+    let markup = `<div class="popover__top"><span class="popover__badge">${esc(category ? category.label : '校园地点')}</span>${flag ? `<span class="popover__flag">${esc(flag)}</span>` : ''}<button type="button" class="popover__close" data-pop-action="close" aria-label="关闭地点详情">${icon('close')}</button></div>`;
+    markup += `<h3 class="popover__title">${esc(place.title)}</h3>`;
+    if (place.fullName && place.fullName !== place.title) markup += `<p class="popover__full">${esc(place.fullName)}</p>`;
+    if (place.description) markup += `<p class="popover__desc">${esc(place.description)}</p>`;
+    if (place.fact) markup += `<p class="popover__fact">${icon('info')}<span>${esc(place.fact)}</span></p>`;
+    markup += `<div class="popover__actions"><button type="button" class="popover__btn popover__btn--origin${isOrigin ? ' is-current' : ''}" data-pop-action="origin" aria-pressed="${isOrigin ? 'true' : 'false'}">${icon('flag')}<span>${isOrigin ? '当前起点' : '设为起点'}</span></button><button type="button" class="popover__btn popover__btn--dest${isDestination ? ' is-current' : ''}" data-pop-action="dest" aria-pressed="${isDestination ? 'true' : 'false'}">${icon('pin')}<span>${isDestination ? '当前终点' : '设为终点'}</span></button></div>`;
+    els.popover.className = `poi-popover cat-${place.category}`;
+    els.popover.innerHTML = markup;
+    els.popover.hidden = false;
+    updatePopoverPosition();
+    if (moveFocus) {
+      const firstAction = $('.popover__btn--origin', els.popover);
+      if (firstAction) firstAction.focus({ preventScroll: true });
+    }
+  }
+
+  function updatePopoverPosition() {
+    if (!els.popover || els.popover.hidden || !state.popoverAnchor) return;
+    if (!state.popoverAnchor.isConnected) { closePopover(false); return; }
+    const wrapRect = els.mapWrap.getBoundingClientRect();
+    const anchorRect = state.popoverAnchor.getBoundingClientRect();
+    if (anchorRect.width === 0 && anchorRect.height === 0) return;
+    const width = els.popover.offsetWidth || 254;
+    const height = els.popover.offsetHeight || 220;
+    const centerX = anchorRect.left - wrapRect.left + anchorRect.width / 2;
+    const centerY = anchorRect.top - wrapRect.top + anchorRect.height / 2;
+    let left = clamp(centerX - width / 2, 10, Math.max(10, wrapRect.width - width - 10));
+    let top = centerY - height - 36;
+    if (top < 10) top = centerY + 36;
+    top = clamp(top, 10, Math.max(10, wrapRect.height - height - 10));
+    els.popover.style.left = `${Math.round(left)}px`;
+    els.popover.style.top = `${Math.round(top)}px`;
+  }
+
+  function closePopover(restoreFocus = true) {
+    if (!state.popoverId && els.popover.hidden) return;
+    const opener = state.popoverOpener;
+    state.popoverId = null;
+    state.popoverAnchor = null;
+    state.popoverOpener = null;
+    els.popover.hidden = true;
+    if (restoreFocus && opener && opener.isConnected) {
+      const style = window.getComputedStyle(opener);
+      if (style.display !== 'none' && style.visibility !== 'hidden') {
+        try { opener.focus({ preventScroll: true }); } catch (caught) { /* 忽略已失效的 SVG 锚点 */ }
+      }
+    }
+  }
+
+  function handlePopoverAction(action) {
+    if (!action) return;
+    if (action === 'close') { closePopover(true); return; }
+    const place = PLACE.get(state.popoverId);
+    if (!place) { closePopover(false); return; }
+    const which = action === 'origin' ? 'from' : 'to';
+    const key = which === 'from' ? 'fromId' : 'toId';
+    const already = state[key] === place.id;
+    if (already) {
+      closePopover(true);
+      setLive(`${place.title}已经是${which === 'from' ? '起点' : '终点'}。`);
+      return;
+    }
+    closePopover(false);
+    applyEndpointChoice(which, place.id);
+    announceRoute();
+    window.requestAnimationFrame(() => {
+      if (!els.startNavBtn.disabled) els.startNavBtn.focus({ preventScroll: true });
+      else els[which === 'from' ? 'fromField' : 'toField'].focus({ preventScroll: true });
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 第一人称分段导航                                                    */
+  /* ------------------------------------------------------------------ */
+
+  function currentStep() {
+    return state.route && state.route.steps ? state.route.steps[state.navIndex] : null;
+  }
+
+  function endNavigationState() {
+    window.clearTimeout(navRefitTimer);
+    state.navActive = false;
+    state.navIndex = 0;
+    state.drag = null;
+    els.app.classList.remove('is-navigating');
+    document.body.classList.remove('nav-lock');
+    els.planView.hidden = false;
+    els.navPanel.hidden = true;
+    stopFlowAnimation();
+  }
+
+  function exitNavigation(options = {}) {
+    if (!state.navActive) return;
+    endNavigationState();
+    refreshPane();
+    renderPins();
+    renderRouteLayer();
+    renderNavSurfaceIfNeeded();
+    fitRouteView();
+    if (options.restoreFocus !== false) {
+      window.requestAnimationFrame(() => els.startNavBtn.focus({ preventScroll: true }));
+    }
+    setLive('已结束导航，回到路线规划。');
+  }
+
+  function renderNavSurfaceIfNeeded() {
+    // 占位函数：地图以外的导航界面在进入或切步时渲染。
+  }
+
+  function nextInstructionMeta(nextStep) {
+    if (!nextStep) return '';
+    return `${formatDistance(nextStep.distance || 0)}${nextStep.type === 'arrive' ? ' · 到达目的地前' : ''}`;
+  }
+
+  function renderNavPanel() {
+    const route = state.route;
+    const step = currentStep();
+    if (!route || !step) return;
+    const steps = route.steps;
+    const total = steps.length;
+    const index = state.navIndex;
+    const percent = clamp(Math.round((step.endM / Math.max(0.01, route.distance)) * 100), 0, 100);
+    const nextStep = steps[index + 1] || null;
+    const isFinish = step.type === 'finish';
+    const isLast = index >= total - 1;
+    const eyebrow = { depart: '准备出发', arrive: '即将到达', finish: '抵达目的地' }[step.type] || (step.shade >= 0.62 ? '树荫路段 · 沿途前行' : '沿途前行');
+    let arrowClass;
+    if (step.type === 'depart') arrowClass = 'nav-arrow nav-arrow--depart';
+    else if (step.type === 'finish' || step.type === 'arrive') arrowClass = 'nav-arrow nav-arrow--finish';
+    else arrowClass = 'nav-arrow nav-arrow--turn';
+    const arrowStyle = step.type === 'walk' && Number.isFinite(step.bearing) ? ` style="--bearing:${fmt(step.bearing, 1)}deg"` : '';
+    const mainIcon = step.type === 'depart' || step.type === 'finish' ? 'flag' : (step.type === 'arrive' ? 'pin' : 'up');
+    const ticks = steps.map((_, tickIndex) => `<i class="nav-progress__tick${tickIndex < index ? ' is-done' : (tickIndex === index ? ' is-current' : '')}"></i>`).join('');
+    let nextCard;
+    if (nextStep) {
+      nextCard = `<div class="nav-next-card"><span class="nav-next-card__label">${icon('route')}下一步</span><strong class="nav-next-card__title">${esc(nextStep.title)}</strong><span class="nav-next-card__meta">${esc(nextInstructionMeta(nextStep))}</span></div>`;
+    } else {
+      nextCard = `<div class="nav-next-card nav-next-card--finish"><span class="nav-next-card__label">${icon('flag')}终点</span><strong class="nav-next-card__title">${esc(PLACE.get(state.toId).title)}</strong><span class="nav-next-card__meta">步行即将完成</span></div>`;
+    }
+    const primaryLabel = isFinish ? '完成导航' : '下一步';
+    const primaryIcon = isFinish ? 'check' : 'right';
+    let markup = `<div class="nav-top"><div class="nav-brand"><span class="nav-brand__mark" aria-hidden="true">${icon('route')}</span><div class="nav-brand__text"><span class="nav-brand__name">首义行</span><span class="nav-brand__sub">步行导航</span></div></div><button type="button" class="nav-exit" id="navExitBtn">${icon('close')}<span>退出导航</span></button></div>`;
+    markup += `<div class="nav-progress"><div class="nav-progress__row"><span>第 ${index + 1} 步 / 共 ${total} 步</span><b>${percent}%</b></div><div class="nav-progress__track"><div class="nav-progress__fill" style="width:${percent}%"></div></div><div class="nav-progress__ticks" aria-hidden="true">${ticks}</div></div>`;
+    markup += `<div class="nav-step"><div class="${arrowClass}"${arrowStyle} aria-hidden="true">${icon(mainIcon)}</div><div class="nav-instruction"><span class="nav-eyebrow">${esc(eyebrow)}</span><h2>${esc(step.title)}</h2><p class="nav-detail">${esc(stepDetail(step))}</p></div>${nextCard}<div class="nav-actions"><button type="button" class="nav-btn" id="navPrevBtn"${index === 0 ? ' disabled' : ''}>${icon('arrow-left')}<span>上一步</span></button><button type="button" class="nav-btn nav-btn--primary${isFinish ? ' nav-btn--finish' : ''}" id="navNextBtn">${icon(primaryIcon)}<span>${primaryLabel}</span></button></div><p class="nav-footnote">${icon('info')}<span>导航按步行分段指引，请以现场道路与通行提示为准。</span></p></div>`;
+    els.navPanel.innerHTML = markup;
+  }
+
+  function goToStep(index) {
+    if (!state.route) return;
+    const nextIndex = clamp(index, 0, state.route.steps.length - 1);
+    state.navIndex = nextIndex;
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    fitStepView();
+    const step = currentStep();
+    if (step) setLive(`第 ${nextIndex + 1} 步，共 ${state.route.steps.length} 步：${step.title}。${stepDetail(step)}`);
+    window.requestAnimationFrame(() => {
+      const primary = $('#navNextBtn', els.navPanel);
+      if (primary) primary.focus({ preventScroll: true });
+    });
+  }
+
+  function enterNavigation(stepIndex = 0) {
+    if (!state.route || state.route.samePlace || state.error || !state.route.steps || !state.route.steps.length) return;
+    closePopover(false);
+    state.navActive = true;
+    state.navIndex = clamp(stepIndex, 0, state.route.steps.length - 1);
+    state.expanded = false;
+    els.app.classList.add('is-navigating');
+    document.body.classList.add('nav-lock');
+    els.planView.hidden = true;
+    els.navPanel.hidden = false;
+    refreshPane();
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    fitStepView();
+    const step = currentStep();
+    if (step) setLive(`开始导航。第 ${state.navIndex + 1} 步，共 ${state.route.steps.length} 步：${step.title}。${stepDetail(step)}`);
+    window.requestAnimationFrame(() => {
+      fitStepView();
+      const primary = $('#navNextBtn', els.navPanel);
+      if (primary) primary.focus({ preventScroll: true });
+    });
+    window.clearTimeout(navRefitTimer);
+    navRefitTimer = window.setTimeout(() => { if (state.navActive) fitStepView(); }, 390);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 地图拖动、缩放与事件委托                                            */
+  /* ------------------------------------------------------------------ */
+
+  function svgTargetPlace(target) {
+    if (!(target instanceof Element)) return null;
+    const hit = target.closest('.poi-marker, .pin-group, .building.is-place');
+    if (!hit) return null;
+    let placeId = hit.getAttribute('data-place-id');
+    if (!placeId) {
+      const buildingId = hit.getAttribute('data-building-id');
+      const place = buildingId ? PLACE_BY_BUILDING.get(buildingId) : null;
+      placeId = place ? place.id : null;
+    }
+    return placeId && PLACE.has(placeId) ? { placeId, hit } : null;
+  }
+
+  function onSvgPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && target.closest('.poi-marker, .pin-group, .building.is-place')) return;
+    state.drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      viewX: state.view.x,
+      viewY: state.view.y,
+      moved: false
+    };
+    try { els.svg.setPointerCapture(event.pointerId); } catch (caught) { /* 忽略不支持的指针 */ }
+  }
+
+  function onSvgPointerMove(event) {
+    if (state.drag) {
+      if (event.pointerId !== state.drag.pointerId) return;
+      const dx = event.clientX - state.drag.startX;
+      const dy = event.clientY - state.drag.startY;
+      if (!state.drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      state.drag.moved = true;
+      els.mapWrap.classList.add('is-dragging');
+      hideTooltip();
+      closePopover(false);
+      const wrapRect = els.mapWrap.getBoundingClientRect();
+      state.view.x = state.drag.viewX - dx * (state.view.w / Math.max(1, wrapRect.width));
+      state.view.y = state.drag.viewY - dy * (state.view.h / Math.max(1, wrapRect.height));
+      state.viewMode = 'free';
+      applyView();
+      return;
+    }
+    const hit = svgTargetPlace(event.target);
+    if (hit) {
+      const place = PLACE.get(hit.placeId);
+      if (place) showTooltip(place, event.clientX, event.clientY);
+    } else {
+      hideTooltip();
+    }
+  }
+
+  function endSvgDrag(event, cancelled = false) {
+    if (!state.drag) return;
+    if (event && event.pointerId !== state.drag.pointerId) return;
+    const drag = state.drag;
+    state.drag = null;
+    els.mapWrap.classList.remove('is-dragging');
+    try { els.svg.releasePointerCapture(drag.pointerId); } catch (caught) { /* 忽略 */ }
+    if (!cancelled && !drag.moved) closePopover(false);
+  }
+
+  function onSvgWheel(event) {
+    event.preventDefault();
+    const wrapRect = els.mapWrap.getBoundingClientRect();
+    const pointerX = event.clientX - wrapRect.left;
+    const pointerY = event.clientY - wrapRect.top;
+    const unit = event.deltaMode === 1 ? 16 : (event.deltaMode === 2 ? 120 : 1);
+    const delta = event.deltaY * unit;
+    const currentScale = scale();
+    const targetScale = clamp(currentScale * Math.exp(-delta * 0.0015), minScale(), maxScale());
+    if (Math.abs(targetScale - currentScale) < 0.0001) return;
+    const worldX = state.view.x + (pointerX / Math.max(1, wrapRect.width)) * state.view.w;
+    const worldY = state.view.y + (pointerY / Math.max(1, wrapRect.height)) * state.view.h;
+    const nextW = state.pane.w / targetScale;
+    const nextH = state.pane.h / targetScale;
+    state.view = {
+      x: worldX - (pointerX / Math.max(1, wrapRect.width)) * nextW,
+      y: worldY - (pointerY / Math.max(1, wrapRect.height)) * nextH,
+      w: nextW,
+      h: nextH
+    };
+    state.viewMode = 'free';
+    applyView();
+    hideTooltip();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 事件绑定                                                            */
+  /* ------------------------------------------------------------------ */
+
+  function bindEvents() {
+    els.modeTabs.addEventListener('click', (event) => {
+      const tab = event.target.closest('.mode-tab');
+      if (tab) setMode(tab.getAttribute('data-mode-id'));
+    });
+
+    els.fromField.addEventListener('click', () => openPicker('from'));
+    els.toField.addEventListener('click', () => openPicker('to'));
+    els.swapBtn.addEventListener('click', () => {
+      if (state.fromMode === 'location') {
+        setLive('从当前位置出发时不能直接交换起终点，请点选起点手动更换。');
+        return;
+      }
+      if (state.navActive) endNavigationState();
+      const oldFrom = state.fromId;
+      state.fromId = state.toId;
+      state.toId = oldFrom;
+      computeRoute({ fit: 'route' });
+      announceRoute();
+    });
+    els.startNavBtn.addEventListener('click', () => enterNavigation(0));
+    if (els.locateBtn) els.locateBtn.addEventListener('click', locateMe);
+    if (els.locationPanel) {
+      els.locationPanel.addEventListener('click', (event) => {
+        if (event.target.closest('#locationClearBtn')) {
+          clearLocation();
+          if (els.locateBtn) els.locateBtn.focus({ preventScroll: true });
+          return;
+        }
+        if (event.target.closest('#locationRetryBtn')) { locateMe(); return; }
+        if (event.target.closest('#useMyLocationBtn')) { useMyLocationAsOrigin(); return; }
+        if (event.target.closest('#locationManualBtn')) { openPicker('from'); return; }
+        const nearby = event.target.closest('[data-nearby-id]');
+        if (nearby) chooseNearbyPlace(nearby.getAttribute('data-nearby-id'));
+      });
+    }
+
+    els.resultMount.addEventListener('click', (event) => {
+      const alt = event.target.closest('[data-alt-mode]');
+      if (alt) {
+        setMode(alt.getAttribute('data-alt-mode'), true);
+        return;
+      }
+      const more = event.target.closest('[data-more-steps]');
+      if (more) {
+        state.expanded = !state.expanded;
+        renderResult();
+        const nextMore = $('[data-more-steps]', els.resultMount);
+        if (nextMore) nextMore.focus({ preventScroll: true });
+        return;
+      }
+      const emptyAction = event.target.closest('[data-empty-action]');
+      if (emptyAction) { openPicker('to'); return; }
+      const step = event.target.closest('.step');
+      if (step && els.resultMount.contains(step)) {
+        enterNavigation(Number(step.getAttribute('data-step-index')) || 0);
+      }
+    });
+    els.resultMount.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      const step = event.target.closest('.step');
+      if (step && els.resultMount.contains(step)) {
+        event.preventDefault();
+        enterNavigation(Number(step.getAttribute('data-step-index')) || 0);
+      }
+    });
+
+    els.pickerCloseBtn.classList.add('picker__close');
+    els.pickerCloseBtn.addEventListener('click', () => els.pickerDialog.close());
+    els.pickerSearch.addEventListener('input', () => {
+      state.pickerQuery = els.pickerSearch.value;
+      els.pickerClearBtn.hidden = !state.pickerQuery;
+      renderPickerList();
+    });
+    els.pickerClearBtn.addEventListener('click', () => {
+      els.pickerSearch.value = '';
+      state.pickerQuery = '';
+      els.pickerClearBtn.hidden = true;
+      renderPickerList();
+      els.pickerSearch.focus();
+    });
+    els.pickerChips.addEventListener('click', (event) => {
+      const chip = event.target.closest('.picker-chip');
+      if (!chip) return;
+      state.pickerCategory = chip.getAttribute('data-category') || 'all';
+      $$('.picker-chip', els.pickerChips).forEach((button) => {
+        button.setAttribute('aria-pressed', button === chip ? 'true' : 'false');
+      });
+      renderPickerList();
+    });
+    els.pickerList.addEventListener('click', (event) => {
+      const myLocation = event.target.closest('[data-pick-my-location]');
+      if (myLocation) {
+        if (els.pickerDialog.open) els.pickerDialog.close();
+        useMyLocationAsOrigin();
+        window.requestAnimationFrame(() => els.fromField.focus({ preventScroll: true }));
+        return;
+      }
+      const option = event.target.closest('[data-pick-id]');
+      if (option) pickDestination(option.getAttribute('data-pick-id'));
+    });
+    els.pickerDialog.addEventListener('click', (event) => {
+      if (event.target === els.pickerDialog) els.pickerDialog.close();
+    });
+
+    els.aboutBtn.addEventListener('click', () => {
+      if (typeof els.aboutDialog.showModal === 'function') els.aboutDialog.showModal();
+    });
+    els.aboutCloseBtn.addEventListener('click', () => els.aboutDialog.close());
+    els.aboutDialog.addEventListener('click', (event) => {
+      if (event.target === els.aboutDialog) els.aboutDialog.close();
+    });
+
+    els.popover.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-pop-action]');
+      if (button) handlePopoverAction(button.getAttribute('data-pop-action'));
+    });
+    els.popover.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePopover(true);
+    });
+
+    document.addEventListener('pointerdown', (event) => {
+      if (!state.popoverId) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest('#poiPopover')) return;
+      if (target && target.closest('.poi-marker, .pin-group, .building.is-place')) return;
+      closePopover(false);
+    }, true);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (els.pickerDialog.open || els.aboutDialog.open) return;
+      if (state.popoverId) {
+        event.preventDefault();
+        closePopover(true);
+      }
+    });
+
+    els.svg.addEventListener('click', (event) => {
+      const hit = svgTargetPlace(event.target);
+      if (hit) showPopover(hit.placeId, hit.hit, true);
+    });
+    els.svg.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      const hit = svgTargetPlace(event.target);
+      if (!hit) return;
+      event.preventDefault();
+      showPopover(hit.placeId, hit.hit, true);
+    });
+    els.svg.addEventListener('pointerdown', onSvgPointerDown);
+    els.svg.addEventListener('pointermove', onSvgPointerMove);
+    els.svg.addEventListener('pointerup', (event) => endSvgDrag(event, false));
+    els.svg.addEventListener('pointercancel', (event) => endSvgDrag(event, true));
+    els.svg.addEventListener('pointerleave', () => { if (!state.drag) hideTooltip(); });
+    els.svg.addEventListener('wheel', onSvgWheel, { passive: false });
+
+    els.zoomInBtn.addEventListener('click', () => zoomAroundCenter(1.25));
+    els.zoomOutBtn.addEventListener('click', () => zoomAroundCenter(0.8));
+    els.fitBtn.addEventListener('click', () => {
+      hideTooltip();
+      if (state.navActive) fitStepView(); else fitAllView();
+    });
+    els.poiToggle.addEventListener('click', () => {
+      state.showPois = !state.showPois;
+      els.poiToggle.setAttribute('aria-pressed', state.showPois ? 'true' : 'false');
+      const markerLayer = $('#markerLayer');
+      if (markerLayer) markerLayer.style.display = state.showPois ? '' : 'none';
+      if (!state.showPois) {
+        hideTooltip();
+        if (state.popoverId && state.popoverOpener && state.popoverOpener.classList && state.popoverOpener.classList.contains('poi-marker')) closePopover(false);
+      }
+      setLive(state.showPois ? '已显示地点标注。' : '已隐藏地点标注，起点和终点图钉仍在地图上。');
+    });
+
+    els.navPanel.addEventListener('click', (event) => {
+      const exitButton = event.target.closest('#navExitBtn');
+      if (exitButton) { exitNavigation({ restoreFocus: true }); return; }
+      const prevButton = event.target.closest('#navPrevBtn');
+      if (prevButton) {
+        if (state.navIndex > 0) goToStep(state.navIndex - 1);
+        return;
+      }
+      const nextButton = event.target.closest('#navNextBtn');
+      if (nextButton) {
+        if (!state.route) return;
+        if (state.navIndex >= state.route.steps.length - 1) exitNavigation({ restoreFocus: true });
+        else goToStep(state.navIndex + 1);
+      }
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(() => {
+        if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+        resizeRaf = window.requestAnimationFrame(() => {
+          resizeRaf = null;
+          handleResize();
+        });
+      });
+      observer.observe(els.mapWrap);
+    } else {
+      window.addEventListener('resize', handleResize);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 启动                                                                */
+  /* ------------------------------------------------------------------ */
+
+  function applyCampusCopy() {
+    const isJiayu = CAMPUS === 'jiayu';
+    $$('[data-campus-only]').forEach((node) => {
+      node.hidden = node.getAttribute('data-campus-only') !== CAMPUS;
+    });
+    $$('[data-campus-link]').forEach((link) => {
+      if (link.getAttribute('data-campus-link') === CAMPUS) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    const brand = $('.brand');
+    // 明确指向 index.html：file:// 下“./?campus=…”会解析成文件夹，浏览器只显示目录索引。
+    if (brand) brand.setAttribute('href', isJiayu ? './index.html?campus=jiayu' : './index.html');
+    const description = $('meta[name="description"]');
+    if (isJiayu) {
+      document.title = '首义行 · 嘉鱼校区校园步行导览';
+      if (description) description.setAttribute('content', '首义行：武昌首义学院嘉鱼校区步行导览。基于公开三维校园模型绘制示意图，规划校园步行路线，比较距离、时间与林荫，查看分段指引。');
+      els.svg.setAttribute('aria-label', '嘉鱼校区手绘示意地图。可拖动平移、滚轮缩放，点击地点圆点查看可规划的地点。');
+    } else {
+      document.title = '首义行 · 武昌校区校园步行导览';
+      if (description) description.setAttribute('content', '首义行：武昌首义学院武昌校区步行导览。规划校园步行路线，比较距离、时间与林荫，查看分段指引。');
+      els.svg.setAttribute('aria-label', '武昌校区手绘示意地图。可拖动平移、滚轮缩放，点击地点圆点查看可规划的地点。');
+    }
+  }
+
+  function maybeAutoLocateFromQuery() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('locate') !== '1') return;
+    try { window.sessionStorage.removeItem(AUTO_LOCATE_STORAGE); } catch (caught) { /* 存储不可用时只按地址栏参数继续 */ }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('locate');
+      window.history.replaceState(null, '', url.href);
+    } catch (caught) { /* file:// 下若不能改写地址，保留参数也不影响本次自动定位 */ }
+    window.setTimeout(() => {
+      if (state.location.status === 'idle') locateMe();
+    }, 320);
+  }
+
+  function init() {
+    applyCampusCopy();
+    buildModeTabs();
+    buildMapBase();
+    els.routeLayer = $('#routeLayer');
+    els.markerLayer = $('#markerLayer');
+    els.locationLayer = $('#locationLayer');
+    els.pinLayer = $('#pinLayer');
+    renderMarkers();
+    refreshPane();
+    computeRoute({ fit: 'all' });
+    bindEvents();
+    maybeAutoLocateFromQuery();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();

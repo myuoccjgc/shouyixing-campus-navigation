@@ -335,7 +335,7 @@ def inject_bridge():
 
 
 def install_native_sources():
-    """Install the updater plugin, MainActivity, manifest permission and FileProvider path."""
+    """Install the updater plugin, MainActivity, manifest permissions and FileProvider path."""
     package = ANDROID / "app" / "src" / "main" / "java" / "com" / "myuoccjgc" / "shouyixing"
     package.mkdir(parents=True, exist_ok=True)
     for name in ("MainActivity.java", "AppUpdaterPlugin.java"):
@@ -343,16 +343,26 @@ def install_native_sources():
 
     manifest = ANDROID / "app" / "src" / "main" / "AndroidManifest.xml"
     text = manifest.read_text(encoding="utf-8")
+    anchor = '    <uses-permission android:name="android.permission.INTERNET" />'
+    if anchor not in text:
+        raise SystemExit("Cannot find INTERNET permission in AndroidManifest.xml")
     if "REQUEST_INSTALL_PACKAGES" not in text:
-        anchor = '    <uses-permission android:name="android.permission.INTERNET" />'
-        if anchor not in text:
-            raise SystemExit("Cannot find INTERNET permission in AndroidManifest.xml")
         text = text.replace(
             anchor,
             anchor
             + '\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
             1,
         )
+    # Capacitor's WebChromeClient turns navigator.geolocation into the runtime
+    # permission request. Android 12+ lets the user grant only approximate
+    # location, so declare both and let the system show its normal choice.
+    for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"):
+        if f'android.permission.{permission}' not in text:
+            text = text.replace(
+                anchor,
+                anchor + f'\n    <uses-permission android:name="android.permission.{permission}" />',
+                1,
+            )
     if "<queries>" not in text:
         queries = '''    <queries>
         <intent>
@@ -387,7 +397,7 @@ def main():
     inject_bridge()
     install_native_sources()
     version, version_code = read_version()
-    print(f"Android configured for v{version} ({version_code}): branding, updater plugin and signing.")
+    print(f"Android configured for v{version} ({version_code}): branding, updater + location permissions and signing.")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,711 @@
+/* ============================================================
+   首义行 · 手机定位
+   蓝点、精度圈、附近地点与“从当前位置出发”的结果提示
+   ============================================================ */
+
+:root {
+  --loc: #2c7891;
+  --loc-deep: #1e5d73;
+  --loc-soft: #e4f1f3;
+  --loc-line: rgba(44, 120, 145, 0.24);
+}
+
+/* ---------- 地图右上角入口 ---------- */
+
+.map-toggle.map-toggle--locate {
+  top: 145px;
+  gap: 5px;
+  padding: 0 11px 0 9px;
+  color: var(--loc-deep);
+  background: rgba(249, 252, 247, 0.93);
+  border-color: var(--loc-line);
+  font-weight: 650;
+}
+
+.map-toggle--locate .icon {
+  font-size: 13px;
+  stroke-width: 1.8;
+}
+
+.map-toggle.map-toggle--locate:hover {
+  color: #fffdf5;
+  background: var(--loc-deep);
+  border-color: var(--loc-deep);
+}
+
+.map-toggle.map-toggle--locate.is-located {
+  color: #fffdf5;
+  background: var(--loc-deep);
+  border-color: var(--loc-deep);
+  box-shadow: 0 6px 16px rgba(30, 93, 115, 0.24);
+}
+
+.map-toggle--locate:disabled {
+  cursor: wait;
+  opacity: 0.78;
+}
+
+.map-toggle--locate.is-loading .icon {
+  animation: loc-spin 1.5s linear infinite;
+}
+
+/* ---------- 地图上的我的位置（SVG） ---------- */
+
+.my-location-accuracy {
+  pointer-events: none;
+}
+
+.my-location-accuracy__fill {
+  fill: rgba(44, 120, 145, 0.11);
+}
+
+.my-location-accuracy__ring {
+  fill: none;
+  stroke: rgba(44, 120, 145, 0.36);
+  stroke-width: 1.1px;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.my-location-marker {
+  pointer-events: none;
+}
+
+.my-location-pulse {
+  fill: rgba(44, 120, 145, 0.2);
+  stroke: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: loc-pulse 2.6s ease-out infinite;
+}
+
+.my-location-halo {
+  fill: #fffdf6;
+  stroke: rgba(44, 120, 145, 0.32);
+  stroke-width: 1.3px;
+  filter: drop-shadow(0 2px 3px rgba(14, 51, 58, 0.28));
+}
+
+.my-location-marker.is-origin .my-location-halo {
+  stroke: var(--clay);
+  stroke-width: 2px;
+}
+
+.my-location-marker.is-locating .my-location-halo {
+  stroke-dasharray: 5 4;
+}
+
+.my-location-dot {
+  fill: #2c8ba5;
+  stroke: #fffdf6;
+  stroke-width: 2.2px;
+}
+
+.my-location-core {
+  fill: #fffdf6;
+}
+
+.my-location-tag rect {
+  fill: var(--loc-deep);
+  filter: drop-shadow(0 2px 3px rgba(14, 51, 58, 0.22));
+}
+
+.my-location-tag circle {
+  fill: #f5d49d;
+}
+
+.my-location-tag text {
+  fill: #fffdf5;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.my-location-marker.is-origin .my-location-tag rect {
+  fill: #1f5a50;
+}
+
+/* 明确定位点是起点时的端点在侧栏中的配色（非定位状态下不变）。 */
+
+.route-field.is-my-location .route-mark--origin {
+  border-color: var(--loc);
+  background: rgba(228, 241, 243, 0.8);
+}
+
+.route-field.is-my-location .route-mark--origin i {
+  background: var(--loc);
+}
+
+.swap-btn:disabled,
+.swap-btn:disabled:hover,
+.swap-btn:disabled:active {
+  color: #9ba69b;
+  background: #f3eee2;
+  border-color: rgba(24, 62, 52, 0.08);
+  box-shadow: none;
+  cursor: not-allowed;
+  opacity: 0.74;
+  transform: none;
+}
+
+/* ---------- 定位卡片 ---------- */
+
+.location-card {
+  /* 浮层直接挂在 body 上，fixed 可避开地图的 overflow / isolation 裁切层 */
+  position: fixed;
+  z-index: 12;
+  top: 184px;
+  right: 23px;
+  width: min(328px, calc(100% - 46px));
+  max-height: calc(100dvh - 238px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at 94% 2%, rgba(44, 120, 145, 0.12), transparent 31%),
+    linear-gradient(155deg, rgba(255, 252, 244, 0.985), rgba(247, 242, 230, 0.975));
+  border: 1px solid rgba(24, 62, 52, 0.13);
+  border-radius: 20px;
+  box-shadow: 0 22px 50px rgba(24, 52, 43, 0.2), 0 3px 9px rgba(24, 52, 43, 0.07);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(24, 62, 52, 0.22) transparent;
+  animation: loc-card-in 0.26s var(--ease) both;
+}
+
+.location-state {
+  padding: 16px 16px 14px;
+}
+
+.location-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.location-card__head > div {
+  min-width: 0;
+}
+
+.location-card__kicker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 3px;
+  color: var(--loc-deep);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  line-height: 1.4;
+}
+
+.location-card__kicker .icon {
+  font-size: 12px;
+  stroke-width: 2px;
+}
+
+.location-card__head h3 {
+  margin: 0;
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+}
+
+.location-card__sub {
+  margin: 2px 0 0;
+  color: #6e8175;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.location-card__close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #5d7569;
+  background: rgba(255, 253, 246, 0.68);
+  border: 1px solid rgba(24, 62, 52, 0.11);
+  border-radius: 50%;
+  transition: color 0.18s ease, background-color 0.18s ease;
+}
+
+.location-card__close:hover {
+  color: var(--ink-deep);
+  background: #fffdf6;
+}
+
+.location-card__close .icon {
+  font-size: 13px;
+  stroke-width: 2px;
+}
+
+.location-loading {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 13px;
+  padding: 11px 12px;
+  color: #526c60;
+  font-size: 11px;
+  line-height: 1.65;
+  background: rgba(255, 253, 246, 0.56);
+  border: 1px solid rgba(24, 62, 52, 0.07);
+  border-radius: 12px;
+}
+
+.location-loading p {
+  margin: 0;
+}
+
+.location-spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(44, 120, 145, 0.2);
+  border-top-color: var(--loc);
+  border-radius: 50%;
+  animation: loc-spin 0.9s linear infinite;
+}
+
+.location-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 10px;
+}
+
+.location-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  color: var(--loc-deep);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: var(--loc-soft);
+  border-radius: 999px;
+}
+
+.location-chip .icon {
+  font-size: 11px;
+  stroke-width: 2.2px;
+}
+
+.location-accuracy {
+  color: #576e62;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.location-accuracy.is-weak {
+  color: #a05d33;
+  font-weight: 600;
+}
+
+.location-hint {
+  margin: 8px 0 0;
+  color: #647a6e;
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+.location-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 11px;
+}
+
+.location-primary,
+.location-manual,
+.location-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  border-radius: 11px;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.location-primary {
+  flex: 1 1 148px;
+  color: #fffdf5;
+  background: var(--loc-deep);
+  border: 1px solid var(--loc-deep);
+  box-shadow: 0 5px 12px rgba(30, 93, 115, 0.18);
+}
+
+.location-primary:hover {
+  background: #174e62;
+  border-color: #174e62;
+}
+
+.location-primary.is-active {
+  color: var(--loc-deep);
+  background: rgba(228, 241, 243, 0.78);
+  border-color: var(--loc-line);
+  box-shadow: none;
+}
+
+.location-link,
+.location-manual {
+  color: var(--loc-deep);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.location-link:hover,
+.location-manual:hover {
+  background: rgba(255, 253, 246, 0.8);
+  border-color: var(--loc-line);
+}
+
+.location-manual {
+  color: #526a5e;
+  border-color: rgba(24, 62, 52, 0.15);
+}
+
+.location-primary .icon,
+.location-link .icon,
+.location-manual .icon {
+  font-size: 14px;
+  stroke-width: 1.85px;
+}
+
+.location-retry {
+  flex: 0 1 auto;
+}
+
+.nearby-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(24, 62, 52, 0.1);
+}
+
+.nearby-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+
+.nearby-head h4 {
+  margin: 0;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+}
+
+.nearby-head > span {
+  color: #89968b;
+  font-size: 9px;
+  letter-spacing: 0.02em;
+}
+
+.nearby-list {
+  display: grid;
+  gap: 4px;
+}
+
+.nearby-place {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 7px;
+  color: var(--ink);
+  text-align: left;
+  background: rgba(255, 253, 246, 0.53);
+  border: 1px solid rgba(24, 62, 52, 0.065);
+  border-radius: 11px;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.nearby-place:hover,
+.nearby-place:focus-visible {
+  background: #fffdf6;
+  border-color: rgba(24, 62, 52, 0.16);
+}
+
+.nearby-place.is-destination {
+  background: rgba(250, 235, 221, 0.62);
+  border-color: rgba(220, 107, 69, 0.22);
+}
+
+.nearby-place__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  color: var(--cat-color, var(--ink-soft));
+  font-family: var(--font-serif);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--cat-bg, #e9eee4);
+  border-radius: 8px;
+}
+
+.nearby-place__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.nearby-place__text strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nearby-place__text small {
+  color: #88968b;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.nearby-place__distance {
+  flex: none;
+  color: var(--loc-deep);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.location-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 9px 1px 0;
+  color: #7b8d81;
+  font-size: 9.5px;
+  line-height: 1.6;
+}
+
+.location-privacy .icon {
+  flex: none;
+  margin-top: 1px;
+  font-size: 11px;
+}
+
+.location-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 11px;
+  padding: 10px 11px;
+  color: #445e52;
+  background: rgba(255, 253, 246, 0.62);
+  border: 1px solid rgba(24, 62, 52, 0.08);
+  border-radius: 12px;
+}
+
+.location-message > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--loc);
+  font-size: 17px;
+  stroke-width: 1.8px;
+}
+
+.location-state--error .location-message > .icon {
+  color: var(--clay-deep);
+}
+
+.location-message p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.75;
+}
+
+/* ---------- 结果提示、选择器与无障碍 ---------- */
+
+.route-origin-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  color: #365e66;
+  font-size: 10px;
+  line-height: 1.6;
+  background: rgba(228, 241, 243, 0.68);
+  border: 1px solid rgba(44, 120, 145, 0.13);
+  border-radius: 9px;
+}
+
+.route-origin-note .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--loc-deep);
+  font-size: 11px;
+  stroke-width: 2px;
+}
+
+.picker-option--location {
+  margin-bottom: 4px;
+  background: rgba(228, 241, 243, 0.48);
+  border-color: rgba(44, 120, 145, 0.12);
+}
+
+.picker-option--location:hover,
+.picker-option--location:focus-visible {
+  background: rgba(234, 246, 248, 0.95);
+  border-color: var(--loc-line);
+}
+
+.picker-option--location .picker-option__icon--location {
+  color: var(--loc-deep);
+  font-size: 17px;
+  background: var(--loc-soft);
+}
+
+.picker-option--location .picker-option__icon--location .icon {
+  stroke-width: 1.8px;
+}
+
+.picker-option--location .picker-option__name {
+  color: var(--loc-deep);
+}
+
+.picker-option--location .picker-option__badge {
+  color: var(--loc-deep);
+  background: #d8ebef;
+}
+
+@keyframes loc-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes loc-pulse {
+  0% { opacity: 0.55; transform: scale(0.75); }
+  72%, 100% { opacity: 0; transform: scale(2.05); }
+}
+
+@keyframes loc-card-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 1100px) and (min-width: 981px) {
+  .location-card {
+    top: 180px;
+    right: 16px;
+    width: min(316px, calc(100% - 32px));
+    max-height: calc(100dvh - 230px);
+  }
+}
+
+@media (max-width: 980px) {
+  .location-card {
+    top: 180px;
+    right: 13px;
+    width: min(318px, calc(100% - 26px));
+    max-height: calc(100dvh - 235px);
+    border-radius: 18px;
+  }
+}
+
+@media (max-width: 760px) {
+  .location-card {
+    position: fixed;
+    z-index: 40;
+    top: auto;
+    right: 13px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    left: 13px;
+    width: auto;
+    max-height: min(72dvh, 570px);
+    border-radius: 21px;
+    box-shadow: 0 24px 58px rgba(15, 44, 39, 0.3), 0 3px 9px rgba(15, 44, 39, 0.1);
+  }
+
+  .location-state {
+    padding: 17px 17px 14px;
+  }
+
+  .location-card__head h3 {
+    font-size: 23px;
+  }
+
+  .location-hint,
+  .location-message p {
+    font-size: 11.5px;
+  }
+
+  .location-primary,
+  .location-manual,
+  .location-link {
+    min-height: 38px;
+    font-size: 12px;
+  }
+
+  .nearby-place {
+    padding: 7px 8px;
+  }
+
+  .nearby-place__text strong {
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 370px) {
+  .location-card {
+    right: 9px;
+    left: 9px;
+  }
+
+  .location-state {
+    padding-right: 13px;
+    padding-left: 13px;
+  }
+
+  .location-primary {
+    flex-basis: 132px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .my-location-pulse,
+  .my-location-marker.is-locating .my-location-pulse {
+    animation: none;
+    opacity: 0.35;
+    transform: scale(1);
+  }
+
+  .map-toggle--locate.is-loading .icon,
+  .location-spinner {
+    animation-duration: 2.4s;
+  }
+
+  .location-card {
+    animation: none;
+  }
+}

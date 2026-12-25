@@ -1,6 +1,6 @@
 # 首义行 · 校园导航（Android）
 
-武昌首义学院 **武昌 / 嘉鱼** 两座校区的校园步行导航，以及图书馆、教学楼室内导览。页面完整离线运行，本仓库用 [Capacitor](https://capacitorjs.com/) 把它封装成安卓应用，并通过 GitHub Actions 构建、签名、发布；自 **v1.1.0** 起支持应用内自动更新。
+武昌首义学院 **武昌 / 嘉鱼** 两座校区的校园步行导航，以及图书馆、教学楼室内导览。自 **v1.2.0** 起支持手机定位、附近地点与从当前位置出发。页面与定位计算离线运行，本仓库用 [Capacitor](https://capacitorjs.com/) 把它封装成安卓应用，并通过 GitHub Actions 构建、签名、发布；自 **v1.1.0** 起支持应用内自动更新。
 
 > 非官方学生作品；地图与室内图均为示意，具体开放安排以学校现场为准。
 
@@ -15,6 +15,7 @@
 ## 功能
 
 - **校园步行导航**：两校区各 26 个地点，推荐 / 林荫优先 / 最短三种步行策略，展示距离、时间、树荫比例、逐步指引，并可切换校区。
+- **我的位置（v1.2.0）**：点地图右上角「我的位置」，授权后显示定位精度圈、附近 4 个地点及直线距离，并可「从当前位置出发」。位于另一已收录校区时自动切换；权限拒绝、超时、弱精度、非安全上下文或校外位置均有中文说明，手动导航始终可用。定位只在本机换算为示意地图坐标并规划路线，不上传位置，也不提供室内定位。
 - **室内导览**：支持三张分层平面图
   - 武昌校区 · 图书馆总馆（示意，1F–6F）
   - 嘉鱼校区 · 图书馆（示意，1F–5F）
@@ -45,7 +46,7 @@
 
 ## 本地开发
 
-需要 Node.js 20+。网页源码在主项目工作区；本仓库用 `native-assets/shouyixing-www.b64.part-*` 保存离线网页资源包，并在构建时用 `web-overlay/` 覆盖上最新版自动更新页面。
+需要 Node.js 20+。网页源码在主项目工作区；本仓库用 `native-assets/shouyixing-www.b64.part-*` 保存离线网页资源包，并在构建时用 `web-overlay/` 覆盖上最新版页面与脚本。
 
 ```bash
 npm install
@@ -80,13 +81,13 @@ cd android && ./gradlew assembleRelease
 | --- | --- |
 | `VERSION` | 当前正式版本号（`X.Y.Z`）及自动更新标签来源 |
 | `www/` | 解包并应用 `web-overlay/` 后的离线网页（不提交，构建时还原） |
-| `web-overlay/` | 需要覆盖进 `www/` 的新版 `index.html`、`update.css`、`js/updater.js` |
+| `web-overlay/` | 需要覆盖进 `www/` 的新版 `index.html`、`location.css`、`update.css`、`js/geolocation.js`、`js/navigation.js`、`js/app.js`、`js/updater.js` |
 | `native-assets/` | 离线网页的 tar.xz → base64 分片，工作流负责修复、解码与校验 |
 | `native/android-bridge.js` | 安卓返回键（含关闭更新弹层）、状态栏样式等 Capacitor 外壳辅助 |
 | `native/MainActivity.java` | 注册 `AppUpdaterPlugin` 的 Capacitor `BridgeActivity` |
 | `native/AppUpdaterPlugin.java` | 原生更新插件：版本读取、官方地址白名单、下载、SHA-256 校验、唤起安装器 |
-| `tools/configure-android.py` | 生成品牌资源、读取 VERSION、复制原生源码、修改 Manifest / FileProvider / Gradle 签名配置 |
-| `.github/workflows/android.yml` | GitHub Actions：还原资源、叠加更新页面、构建签名 Release、验证 APK 并发布 |
+| `tools/configure-android.py` | 生成品牌资源、读取 VERSION、复制原生源码、修改 Manifest（含定位与安装权限）/ FileProvider / Gradle 签名配置 |
+| `.github/workflows/android.yml` | GitHub Actions：还原资源、叠加更新页面与定位功能、检查定位权限/文件、构建签名 Release、验证 APK 并发布 |
 | `capacitor.config.json` | 应用 ID `com.myuoccjgc.shouyixing`、名称「首义行」、启动页与状态栏配色 |
 
 ## 数据与说明
@@ -95,6 +96,7 @@ cd android && ./gradlew assembleRelease
 - 嘉鱼校区图书馆室内布局与武昌校区图书馆室内布局为功能演示示意，非学校官方楼层图。
 - 嘉鱼校区教学楼五层平面依据用户提供的现场导览牌照片（`reference/jiayu-teaching-floorplan.jpg`）重绘，房间编号、步梯、电梯和洗手间位置照图整理；门扇宽度、实际通行距离、开放时间及临时封闭情况未在照片中体现。
 - 室内距离为平面示意估算值，路线仅供找路参考。
+- 室外定位用设备提供的 WGS-84 坐标与公开地理配准近似换算到示意地图；定位圈、附近直线距离和首段接驳均为近似，不用于测绘或紧急求助。App 只声明 Android 大致 / 精确位置权限，以便 WebView 的 `navigator.geolocation` 向系统申请授权，不引入第三方定位 SDK；用户拒绝授权仍可手动选点。经纬度不上传、不记录。
 - 更新检查请求 GitHub 公开 API，应用不收集个人信息；其余功能完全离线运行。
 
 首义行 · 把校园走成自己的节奏。
