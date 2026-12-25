@@ -10,7 +10,8 @@
   const D = CAMPUS === 'jiayu' ? window.CampusDataJiayu : window.CampusData;
   const Nav = CAMPUS === 'jiayu' ? window.CampusNavJiayu : window.CampusNav;
   const Geo = window.CampusGeo;
-  if (!D || !Nav || !Geo) {
+  const Follow = window.CampusFollow;
+  if (!D || !Nav || !Geo || !Follow) {
     document.body.insertAdjacentHTML('afterbegin', '<div class="noscript">地图数据未能加载，请刷新页面后重试。</div>');
     return;
   }
@@ -78,7 +79,9 @@
     aboutDialog: $('#aboutDialog'),
     aboutBtn: $('#aboutBtn'),
     aboutCloseBtn: $('#aboutCloseBtn'),
-    locationPanel: $('#locationPanel')
+    locationPanel: $('#locationPanel'),
+    followMapUi: $('#followMapUi'),
+    followRecenterBtn: $('#followRecenterBtn')
   };
 
   const state = {
@@ -99,6 +102,7 @@
     popoverOpener: null,
     showPois: true,
     fromMode: 'place',
+    locationCollapsed: false,
     locationRequestId: 0,
     location: {
       status: 'idle',
@@ -114,7 +118,8 @@
     pickerCategory: 'all',
     pickerQuery: '',
     pickerOpener: null,
-    drag: null
+    drag: null,
+    live: blankLive()
   };
 
   let liveTimer = null;
@@ -124,6 +129,8 @@
   let flowOffset = 0;
   let navRefitTimer = null;
   let tooltipPlaceId = null;
+  const LIVE_VIEW_STATUSES = ['following', 'weak', 'rerouting', 'paused', 'arrived'];
+  const LIVE_ACTIVE_STATUSES = ['following', 'weak', 'rerouting'];
 
   /* ------------------------------------------------------------------ */
   /* 小工具                                                              */
@@ -170,6 +177,15 @@
 
   function compactDistance(meters) {
     return meters >= 1000 ? `${fmt(meters / 1000, 2)} km` : `${Math.max(1, Math.round(meters))} m`;
+  }
+
+  function blankLive() {
+    return {
+      status: 'off', point: null, accuracy: null, heading: null, raw: null, tracker: null,
+      cameraFollow: true, cameraPausedByUser: false, watchSession: 0, watchId: null, watchKind: '',
+      watching: false, errorText: '', code: '', result: null, lastFixAt: 0, reroutes: 0,
+      nearNotified: false, startedAt: 0
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -313,6 +329,7 @@
 
   function fitStepView() {
     if (!state.navActive || !state.route) return;
+    if (liveCameraCanFollow()) { recenterLiveView(); return; }
     const step = state.route.steps[state.navIndex];
     if (!step) return;
     const points = stepPoints(step);
@@ -366,6 +383,7 @@
     state.view = { x: centerX - nextW / 2, y: centerY - nextH / 2, w: nextW, h: nextH };
     state.viewMode = 'free';
     applyView();
+    suspendLiveCamera();
     hideTooltip();
   }
 
@@ -376,7 +394,8 @@
     const centerY = state.view.y + state.view.h / 2;
     refreshPane();
     if (state.navActive) {
-      fitStepView();
+      if (liveCameraCanFollow()) recenterLiveView();
+      else fitStepView();
     } else if (state.viewMode === 'all') {
       fitAllView();
     } else if (state.viewMode === 'route') {
@@ -388,6 +407,7 @@
       state.view = { x: centerX - viewW / 2, y: centerY - viewH / 2, w: viewW, h: viewH };
       applyView();
     }
+    updateFollowMapUi();
     updatePopoverPosition();
   }
 
@@ -688,24 +708,36 @@
     tag.setAttribute('transform', `translate(0 ${-56 + lift})`);
   }
 
+  function displayLocationPoint() {
+    if (state.live.point && state.live.status !== 'off') return state.live.point;
+    return state.location.point;
+  }
+
   function renderLocationLayer() {
     if (!els.locationLayer) return;
     if (!state.location.point || (state.location.status !== 'located' && state.location.status !== 'locating')) {
       els.locationLayer.innerHTML = '';
       return;
     }
-    const point = state.location.point;
+    const point = displayLocationPoint();
+    if (!point) { els.locationLayer.innerHTML = ''; return; }
     const k = 1 / scale();
     const usingAsOrigin = isUsingMyLocation();
+    const live = state.live;
+    const isLive = live.status !== 'off';
     const label = usingAsOrigin ? '起点 · 我的位置' : '我的位置';
     const tagWidth = Math.min(164, Math.max(84, Math.round(pinLabelWidth(label) + 32)));
-    const rawAccuracy = Number(state.location.accuracy);
+    const rawAccuracy = Number(isLive && live.accuracy != null ? live.accuracy : state.location.accuracy);
     const accuracyMetres = Number.isFinite(rawAccuracy) && rawAccuracy > 0 ? rawAccuracy : 12;
     const accuracyRadius = clamp(accuracyMetres, 4, 260);
+    const heading = Number(isLive ? live.heading : state.location.heading);
+    const headingMarkup = Number.isFinite(heading) && isLive
+      ? `<g class="my-location-heading" transform="rotate(${fmt(heading, 1)})"><path d="M0 -25 L8 -8 L0 -12 L-8 -8 Z"/></g>`
+      : '';
     const pos = `translate(${fmt(point.x)} ${fmt(point.y)})`;
     els.locationLayer.innerHTML = `<g class="my-location-accuracy" transform="${pos}" aria-hidden="true"><circle class="my-location-accuracy__fill" r="${fmt(accuracyRadius)}"/><circle class="my-location-accuracy__ring" r="${fmt(accuracyRadius)}"/></g>`
-      + `<g class="my-location-marker${usingAsOrigin ? ' is-origin' : ''}${state.location.status === 'locating' ? ' is-locating' : ''}" data-location-marker aria-hidden="true" transform="${pos} scale(${fmt(k, 4)})">`
-      + `<circle class="my-location-pulse" r="13"/><circle class="my-location-halo" r="12.5"/><circle class="my-location-dot" r="7.2"/><circle class="my-location-core" r="2.7"/>`
+      + `<g class="my-location-marker${usingAsOrigin ? ' is-origin' : ''}${state.location.status === 'locating' ? ' is-locating' : ''}${isLive ? ' is-live is-live--' + esc(live.status) : ''}" data-location-marker aria-hidden="true" transform="${pos} scale(${fmt(k, 4)})">`
+      + `${headingMarkup}<circle class="my-location-pulse" r="13"/><circle class="my-location-halo" r="12.5"/><circle class="my-location-dot" r="7.2"/><circle class="my-location-core" r="2.7"/>`
       + `<g class="my-location-tag" transform="translate(0 -38)"><rect x="${-tagWidth / 2}" y="0" width="${tagWidth}" height="24" rx="9"/><circle cx="${-tagWidth / 2 + 12}" cy="12" r="2.6"/><text x="${-tagWidth / 2 + 19}" y="16">${esc(label)}</text></g></g>`;
   }
 
@@ -713,7 +745,8 @@
     if (!els.locationLayer || !state.location.point) return;
     const currentScale = scale();
     if (!Number.isFinite(currentScale) || currentScale <= 0) return;
-    const point = state.location.point;
+    const point = displayLocationPoint();
+    if (!point) return;
     const k = 1 / currentScale;
     $$('.my-location-marker', els.locationLayer).forEach((marker) => {
       marker.setAttribute('transform', `translate(${fmt(point.x)} ${fmt(point.y)}) scale(${fmt(k, 4)})`);
@@ -918,6 +951,12 @@
       els.locationPanel.innerHTML = '';
       return;
     }
+    // 选择“附近地点/从当前位置出发”后先收起卡片，把地图和路线信息让出来。
+    // 定位点与路线仍保留，点右上角“我的位置”可随时重新展开。
+    if (state.locationCollapsed) {
+      els.locationPanel.hidden = true;
+      return;
+    }
     els.locationPanel.hidden = false;
     const closeButton = `<button class="location-card__close" id="locationClearBtn" type="button" aria-label="收起并清除定位" title="收起定位">${icon('close')}</button>`;
     const head = (title, subtitle = '') => `<header class="location-card__head"><div><p class="location-card__kicker">${icon('locate')}<span>我的位置</span></p><h3>${esc(title)}</h3>${subtitle ? `<p class="location-card__sub">${esc(subtitle)}</p>` : ''}</div>${closeButton}</header>`;
@@ -1042,6 +1081,7 @@
   function failLocation(caught) {
     const code = normalizeLocationError(caught);
     const hadLocationAsOrigin = state.fromMode === 'location';
+    state.locationCollapsed = false;
     state.location = { ...blankLocation(), status: 'error', code, message: String((caught && caught.message) || '') };
     if (hadLocationAsOrigin) state.fromMode = 'place';
     if (hadLocationAsOrigin) {
@@ -1054,6 +1094,7 @@
 
   function switchCampusForLocation(detected, latitude, longitude, accuracy) {
     try { window.sessionStorage.setItem(AUTO_LOCATE_STORAGE, '1'); } catch (caught) { /* 禁用存储时用 URL 标记兜底 */ }
+    state.locationCollapsed = false;
     state.location = { ...blankLocation(), status: 'locating', auto: true, raw: { latitude, longitude, accuracy } };
     updateLocationUi();
     const target = detected.campus === 'jiayu' ? './index.html?campus=jiayu&locate=1' : './index.html?locate=1';
@@ -1071,6 +1112,7 @@
       return;
     }
     const detected = detectCampusAt(latitude, longitude);
+    state.locationCollapsed = false;
     if (!detected.campus) {
       const previousFromMode = state.fromMode;
       state.location = {
@@ -1119,6 +1161,7 @@
     if (state.navActive) exitNavigation({ restoreFocus: false });
     const requestId = ++state.locationRequestId;
     const previous = state.location;
+    state.locationCollapsed = false;
     state.location = { ...previous, status: 'locating', message: '', code: '', auto: false };
     updateLocationUi({ reveal: true });
     setLive('正在获取你的位置，请留意授权提示。');
@@ -1134,6 +1177,7 @@
 
   function clearLocation() {
     state.locationRequestId += 1;
+    state.locationCollapsed = false;
     const wasUsingLocation = state.fromMode === 'location';
     state.location = blankLocation();
     if (wasUsingLocation) {
@@ -1146,7 +1190,9 @@
 
   function useMyLocationAsOrigin() {
     if (state.location.status !== 'located' || !state.location.point) return;
+    state.locationCollapsed = true;
     if (state.fromMode === 'location') {
+      updateLocationUi();
       setLive('起点已经是“我的位置”。');
       return;
     }
@@ -1160,6 +1206,7 @@
     const place = PLACE.get(placeId);
     if (!place || state.location.status !== 'located' || !state.location.point) return;
     if (state.navActive) endNavigationState();
+    state.locationCollapsed = true;
     state.fromMode = 'location';
     state.toId = place.id;
     computeRoute({ fit: 'route' });
@@ -1603,6 +1650,548 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* v1.3 实时跟随导航：持续定位、进度推进、偏航重算与相机跟随          */
+  /* ------------------------------------------------------------------ */
+
+  function liveErrorMessage(code) {
+    const messages = {
+      PERMISSION_DENIED: '定位权限未开启，实时跟随已停止。你仍可按步骤手动导航，或到系统设置允许定位后重试。',
+      TIMEOUT: '这次定位超时了，实时跟随已暂停。到开阔处后可重试，或切回手动分步导航。',
+      UNSUPPORTED: '这台设备暂不支持持续定位，请按步骤手动导航。',
+      INSECURE: '当前页面不能使用持续定位，请使用手机 App 或 HTTPS 页面。',
+      POSITION_UNAVAILABLE: '暂时收不到 GPS 信号，实时跟随已暂停。可重试，或切回手动分步导航。'
+    };
+    return messages[code] || messages.POSITION_UNAVAILABLE;
+  }
+
+  function parseLivePosition(position) {
+    const coords = position && position.coords;
+    if (!coords) return null;
+    const latitude = Number(coords.latitude);
+    const longitude = Number(coords.longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+    const rawAccuracy = Number(coords.accuracy);
+    const rawHeading = Number(coords.heading);
+    const rawSpeed = Number(coords.speed);
+    const rawTime = Number(position.timestamp);
+    return {
+      latitude,
+      longitude,
+      accuracy: Number.isFinite(rawAccuracy) && rawAccuracy > 0 ? rawAccuracy : null,
+      heading: Number.isFinite(rawHeading) && rawHeading >= 0 && rawHeading <= 360 ? rawHeading : null,
+      speed: Number.isFinite(rawSpeed) ? rawSpeed : null,
+      timestamp: Number.isFinite(rawTime) && rawTime > 0 ? rawTime : Date.now()
+    };
+  }
+
+  function liveCameraCanFollow() {
+    return Boolean(state.navActive && state.live.point && state.live.cameraFollow && LIVE_VIEW_STATUSES.includes(state.live.status));
+  }
+
+  function liveVisibleArea() {
+    const isNarrow = NARROW_QUERY.matches;
+    let availableBottom = state.pane.h;
+    if (isNarrow) {
+      const sheetRect = els.sidebar.getBoundingClientRect();
+      const mapRect = els.mapWrap.getBoundingClientRect();
+      const sheetTop = sheetRect.top - mapRect.top;
+      if (sheetTop > 120 && sheetTop <= state.pane.h) availableBottom = Math.max(190, sheetTop - 10);
+    }
+    const topPad = isNarrow ? 64 : 74;
+    const bottomPad = isNarrow ? 28 : 34;
+    const sidePad = isNarrow ? 26 : 36;
+    const areaH = Math.max(90, availableBottom - topPad - bottomPad);
+    const areaW = Math.max(90, state.pane.w - sidePad * 2);
+    return { areaH, areaW, centerX: sidePad + areaW / 2, centerY: topPad + areaH / 2 };
+  }
+
+  function recenterLiveView(options = {}) {
+    const point = state.live.point;
+    if (!point) return;
+    refreshPane();
+    const current = scale();
+    const desired = options.resetZoom
+      ? Math.max(baseScale() * 2.8, 1.95)
+      : (Number.isFinite(options.scale) ? options.scale : current);
+    const targetScale = clamp(desired, minScale(), maxScale());
+    const area = liveVisibleArea();
+    state.view = {
+      x: point.x - area.centerX / targetScale,
+      y: point.y - area.centerY / targetScale,
+      w: state.pane.w / targetScale,
+      h: state.pane.h / targetScale
+    };
+    state.viewMode = 'live';
+    applyView();
+  }
+
+  function refitNavigationView() {
+    if (liveCameraCanFollow()) recenterLiveView();
+    else fitStepView();
+  }
+
+  function updateFollowMapUi() {
+    if (!els.followMapUi) return;
+    const live = state.live;
+    const show = Boolean(state.navActive && live.point && LIVE_VIEW_STATUSES.includes(live.status));
+    els.followMapUi.hidden = !show;
+    if (els.followRecenterBtn) {
+      els.followRecenterBtn.hidden = !(show && !live.cameraFollow && live.status !== 'rerouting');
+    }
+    if (!show || !NARROW_QUERY.matches) {
+      els.mapWrap.style.removeProperty('--follow-bottom');
+      return;
+    }
+    const sheetRect = els.sidebar.getBoundingClientRect();
+    const mapRect = els.mapWrap.getBoundingClientRect();
+    if (sheetRect.top > 0 && sheetRect.top < mapRect.bottom) {
+      els.mapWrap.style.setProperty('--follow-bottom', `${Math.max(14, Math.round(mapRect.bottom - sheetRect.top + 12))}px`);
+    }
+  }
+
+  function suspendLiveCamera() {
+    const live = state.live;
+    if (!liveCameraCanFollow()) return;
+    live.cameraFollow = false;
+    live.cameraPausedByUser = true;
+    updateFollowMapUi();
+    setLive('已暂停地图自动跟随，蓝点和进度仍会更新。点击“回到我的位置”可重新居中。');
+  }
+
+  function detachLiveWatch() {
+    const live = state.live;
+    if (!live) return;
+    live.watchSession += 1;
+    const id = live.watchId;
+    const kind = live.watchKind;
+    live.watchId = null;
+    live.watchKind = '';
+    live.watching = false;
+    if (id == null) return;
+    if (kind === 'web') {
+      try { navigator.geolocation.clearWatch(id); } catch (caught) { /* 浏览器已释放 */ }
+    } else if (kind === 'capacitor') {
+      const capacitor = window.Capacitor;
+      const plugin = capacitor && capacitor.Plugins ? capacitor.Plugins.Geolocation : null;
+      if (plugin && typeof plugin.clearWatch === 'function') {
+        Promise.resolve(plugin.clearWatch({ id })).catch(() => {});
+      }
+    }
+  }
+
+  function failLiveWatch(caught) {
+    const live = state.live;
+    if (state.live !== live || !state.navActive || !live.tracker) return;
+    const code = normalizeLocationError(caught);
+    detachLiveWatch();
+    live.status = 'error';
+    live.code = code;
+    live.errorText = liveErrorMessage(code);
+    live.cameraFollow = false;
+    renderNavPanel();
+    renderLocationLayer();
+    updateFollowMapUi();
+    setLive(live.errorText);
+  }
+
+  function startLiveWatch() {
+    const live = state.live;
+    if (!state.navActive || !live.tracker) return;
+    detachLiveWatch();
+    const token = live.watchSession;
+    live.watching = true;
+    const isCurrent = () => state.navActive && state.live === live && live.watching && token === live.watchSession;
+    const onPosition = (position) => { if (isCurrent()) handleLivePosition(position); };
+    const onError = (caught) => { if (isCurrent()) failLiveWatch(caught); };
+    const capacitor = window.Capacitor;
+    const plugin = capacitor && capacitor.Plugins ? capacitor.Plugins.Geolocation : null;
+    if (plugin && typeof plugin.watchPosition === 'function') {
+      (async () => {
+        try {
+          let permission = await plugin.checkPermissions();
+          if (permission.location !== 'granted' && permission.coarseLocation !== 'granted') {
+            permission = await plugin.requestPermissions();
+          }
+          if (token !== live.watchSession || !live.watching || !state.navActive || state.live !== live) return;
+          if (permission.location !== 'granted' && permission.coarseLocation !== 'granted') {
+            const denied = new Error('位置权限未授予');
+            denied.code = 'PERMISSION_DENIED';
+            throw denied;
+          }
+          const id = await plugin.watchPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 2000 }, onPosition, onError);
+          if (token !== live.watchSession || !live.watching || !state.navActive || state.live !== live) {
+            try { await plugin.clearWatch({ id }); } catch (caught) { /* 已被替换的监听无需清理 */ }
+            return;
+          }
+          live.watchId = id;
+          live.watchKind = 'capacitor';
+        } catch (caught) {
+          if (token === live.watchSession && live.watching && state.navActive && state.live === live) failLiveWatch(caught);
+        }
+      })();
+      return;
+    }
+    if (!navigator.geolocation) { failLiveWatch({ code: 'UNSUPPORTED' }); return; }
+    if (window.isSecureContext === false) { failLiveWatch({ code: 'INSECURE' }); return; }
+    try {
+      const id = navigator.geolocation.watchPosition(onPosition, onError, { enableHighAccuracy: true, timeout: 15000, maximumAge: 2000 });
+      if (token !== live.watchSession || !live.watching || state.live !== live) {
+        try { navigator.geolocation.clearWatch(id); } catch (caught) { /* 已被替换 */ }
+        return;
+      }
+      live.watchId = id;
+      live.watchKind = 'web';
+    } catch (caught) {
+      failLiveWatch(caught);
+    }
+  }
+
+  function beginLiveFromPlannedLocation() {
+    const live = state.live;
+    const route = state.route;
+    if (!state.navActive || !route || !route.fromCurrentLocation || state.fromMode !== 'location'
+      || state.location.status !== 'located' || !state.location.point) return false;
+    live.point = { x: state.location.point.x, y: state.location.point.y };
+    live.accuracy = state.location.accuracy;
+    live.raw = state.location.raw ? { ...state.location.raw } : null;
+    live.heading = Number.isFinite(Number(state.location.heading)) ? Number(state.location.heading) : null;
+    live.startedAt = Date.now();
+    live.errorText = '';
+    live.code = '';
+    live.nearNotified = false;
+    live.cameraFollow = true;
+    live.cameraPausedByUser = false;
+    live.tracker = Follow.createTracker(route, fullRoutePoints());
+    live.result = live.tracker.snapshot();
+    live.status = live.result.quality === 'weak' ? 'weak' : 'following';
+    state.navIndex = clamp(live.result.stepIndex, 0, Math.max(0, route.steps.length - 1));
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    renderLocationLayer();
+    updateFollowMapUi();
+    recenterLiveView({ resetZoom: true });
+    startLiveWatch();
+    setLive(`实时跟随已开启，正从你的位置前往${PLACE.get(state.toId).title}。`);
+    return true;
+  }
+
+  function resumeLiveFollowing() {
+    const live = state.live;
+    if (!state.navActive || !live.tracker || !live.point) return;
+    live.status = 'following';
+    live.code = '';
+    live.errorText = '';
+    live.cameraFollow = true;
+    live.cameraPausedByUser = false;
+    renderNavPanel();
+    renderLocationLayer();
+    updateFollowMapUi();
+    recenterLiveView();
+    startLiveWatch();
+    setLive('继续实时跟随，蓝点会随着你的位置更新。');
+  }
+
+  function pauseLiveFollowing() {
+    const live = state.live;
+    if (!state.navActive || !live.tracker || !['following', 'weak'].includes(live.status)) return;
+    detachLiveWatch();
+    live.status = 'paused';
+    live.errorText = '';
+    renderNavPanel();
+    renderLocationLayer();
+    updateFollowMapUi();
+    setLive('已暂停实时跟随。位置不会更新，可以继续按步骤手动导航。');
+  }
+
+  function fallbackToManual() {
+    if (!state.navActive) return;
+    detachLiveWatch();
+    state.live = blankLive();
+    state.navIndex = clamp(state.navIndex, 0, Math.max(0, (state.route ? state.route.steps.length : 1) - 1));
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    renderLocationLayer();
+    updateFollowMapUi();
+    fitStepView();
+    setLive('已切回手动分步导航，用“上一步 / 下一步”继续。');
+  }
+
+  function arriveLiveFollowing() {
+    const live = state.live;
+    const route = state.route;
+    if (!route) return;
+    live.status = 'arrived';
+    live.cameraFollow = true;
+    live.cameraPausedByUser = false;
+    detachLiveWatch();
+    state.navIndex = route.steps.length - 1;
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    renderLocationLayer();
+    recenterLiveView();
+    updateFollowMapUi();
+    if (navigator.vibrate) {
+      try { navigator.vibrate(80); } catch (caught) { /* 不支持震动时静音提示 */ }
+    }
+    setLive(`已到达${PLACE.get(state.toId).title}附近，实时跟随结束。可以点击完成导航。`);
+  }
+
+  function rerouteLive() {
+    const live = state.live;
+    if (!state.navActive || !live.tracker || !live.point) return;
+    live.status = 'rerouting';
+    live.errorText = '';
+    renderNavPanel();
+    updateFollowMapUi();
+    setLive('检测到你偏离了原路线，正在从当前位置重新规划。');
+    try {
+      const nextRoute = Nav.planRouteFromPoint(live.point, state.toId, state.modeId);
+      if (!nextRoute || nextRoute.samePlace || !nextRoute.steps || !nextRoute.steps.length) throw new Error('no route');
+      const nextCompare = typeof Nav.compareModesFromPoint === 'function'
+        ? (Nav.compareModesFromPoint(live.point, state.toId) || [])
+        : [];
+      state.fromMode = 'location';
+      state.location = {
+        ...state.location,
+        status: 'located',
+        point: { x: live.point.x, y: live.point.y },
+        raw: live.raw ? { ...live.raw } : null,
+        accuracy: live.accuracy,
+        timestamp: live.lastFixAt || Date.now(),
+        heading: live.heading
+      };
+      state.route = nextRoute;
+      state.compare = nextCompare;
+      state.error = null;
+      state.navIndex = 0;
+      live.tracker.resetRoute(nextRoute, fullRoutePoints());
+      live.result = live.tracker.snapshot();
+      live.reroutes += 1;
+      live.nearNotified = false;
+      live.status = live.result.quality === 'weak' ? 'weak' : 'following';
+      live.errorText = '';
+      syncEndpointLabels();
+      updateEndpointHighlights();
+      renderPins();
+      renderRouteLayer();
+      renderResult();
+      updateStartButton();
+      updateLocationUi();
+      renderNavPanel();
+      renderLocationLayer();
+      recenterLiveView();
+      updateFollowMapUi();
+      setLive('已从当前位置重新规划路线，继续实时跟随。');
+    } catch (caught) {
+      live.status = 'error';
+      live.code = 'POSITION_UNAVAILABLE';
+      live.errorText = '暂时无法从当前位置重新规划路线。你仍可按步骤手动继续。';
+      detachLiveWatch();
+      renderNavPanel();
+      renderLocationLayer();
+      updateFollowMapUi();
+      setLive(live.errorText);
+    }
+  }
+
+  function handleLivePosition(position) {
+    const live = state.live;
+    if (state.live !== live || !state.navActive || !live.watching || !live.tracker
+      || !['following', 'weak'].includes(live.status)) return;
+    const parsed = parseLivePosition(position);
+    if (!parsed) return;
+    const detected = detectCampusAt(parsed.latitude, parsed.longitude);
+    if (!detected.campus || detected.campus !== CAMPUS) {
+      const elsewhere = detected.campus && detected.campus !== CAMPUS;
+      live.status = 'error';
+      live.code = elsewhere ? 'OUTSIDE_CAMPUS' : 'OUTSIDE_CAMPUS';
+      live.errorText = elsewhere
+        ? `定位显示你在${CAMPUS_LABELS[detected.campus]}，已离开当前${CAMPUS_LABELS[CAMPUS]}导航范围。请结束导航后切换校区。`
+        : '定位已离开已收录的校园范围，实时跟随已暂停。仍可按步骤手动继续。';
+      live.cameraFollow = false;
+      detachLiveWatch();
+      renderNavPanel();
+      renderLocationLayer();
+      updateFollowMapUi();
+      setLive(live.errorText);
+      return;
+    }
+    live.point = { x: detected.point.x, y: detected.point.y };
+    live.accuracy = parsed.accuracy;
+    live.raw = { latitude: parsed.latitude, longitude: parsed.longitude, accuracy: parsed.accuracy };
+    live.lastFixAt = Date.now();
+    const result = live.tracker.update({
+      x: live.point.x,
+      y: live.point.y,
+      accuracy: parsed.accuracy == null ? 50 : parsed.accuracy,
+      heading: parsed.heading,
+      timestamp: parsed.timestamp
+    });
+    if (!result.accepted) return;
+    live.result = result;
+    if (Number.isFinite(Number(result.heading))) live.heading = Number(result.heading);
+    state.location.accuracy = parsed.accuracy;
+    state.location.raw = { ...live.raw };
+    state.location.timestamp = parsed.timestamp;
+    state.location.heading = live.heading;
+    if (result.needsReroute) {
+      rerouteLive();
+      return;
+    }
+    if (result.arrived) {
+      arriveLiveFollowing();
+      return;
+    }
+    live.status = result.weak || result.quality === 'weak' ? 'weak' : 'following';
+    const maxAutoIndex = Math.max(0, state.route.steps.length - 2);
+    if (result.stepIndex > state.navIndex && state.navIndex < state.route.steps.length - 1) {
+      const nextIndex = Math.min(result.stepIndex, maxAutoIndex);
+      if (nextIndex > state.navIndex) {
+        state.navIndex = nextIndex;
+        renderRouteLayer();
+        renderPins();
+        const step = currentStep();
+        if (step) setLive(`已自动切换到第 ${nextIndex + 1} 步：${step.title}。${stepDetail(step)}`);
+      }
+    }
+    if (result.near && !live.nearNotified) {
+      live.nearNotified = true;
+      setLive(`已接近${PLACE.get(state.toId).title}，请留意终点。`);
+      if (navigator.vibrate) {
+        try { navigator.vibrate(55); } catch (caught) { /* 忽略震动失败 */ }
+      }
+    }
+    renderLocationLayer();
+    renderNavPanel();
+    if (liveCameraCanFollow()) recenterLiveView();
+    updateFollowMapUi();
+  }
+
+  async function acquireLiveFromHere() {
+    const live = state.live;
+    if (!state.navActive || !state.route) return;
+    live.status = 'acquiring';
+    live.errorText = '';
+    live.code = '';
+    live.cameraFollow = true;
+    renderNavPanel();
+    setLive('正在获取当前位置，准备开启实时跟随。');
+    let position;
+    try {
+      position = await requestCurrentPosition({ fresh: true });
+    } catch (caught) {
+      if (state.live !== live || !state.navActive || live.status !== 'acquiring') return;
+      live.status = 'off';
+      live.errorText = liveErrorMessage(normalizeLocationError(caught));
+      renderNavPanel();
+      setLive(live.errorText);
+      return;
+    }
+    if (state.live !== live || !state.navActive || live.status !== 'acquiring') return;
+    const parsed = parseLivePosition(position);
+    if (!parsed) {
+      live.status = 'off';
+      live.errorText = '返回的位置数据无效，暂时不能开启实时跟随，仍可按步骤手动导航。';
+      renderNavPanel();
+      return;
+    }
+    const detected = detectCampusAt(parsed.latitude, parsed.longitude);
+    if (!detected.campus || detected.campus !== CAMPUS) {
+      live.status = 'off';
+      live.errorText = detected.campus && detected.campus !== CAMPUS
+        ? `定位显示你在${CAMPUS_LABELS[detected.campus]}，请先结束导航并切换到对应校区。`
+        : '当前位置不在已收录的校园范围内，暂时不能开启实时跟随。仍可按步骤手动导航。';
+      renderNavPanel();
+      setLive(live.errorText);
+      return;
+    }
+    live.point = { x: detected.point.x, y: detected.point.y };
+    live.accuracy = parsed.accuracy;
+    live.heading = parsed.heading;
+    live.raw = { latitude: parsed.latitude, longitude: parsed.longitude, accuracy: parsed.accuracy };
+    live.startedAt = Date.now();
+    live.lastFixAt = Date.now();
+    state.fromMode = 'location';
+    state.location = {
+      ...blankLocation(),
+      status: 'located',
+      point: { ...live.point },
+      raw: { ...live.raw },
+      accuracy: parsed.accuracy,
+      timestamp: parsed.timestamp,
+      heading: parsed.heading
+    };
+    state.navIndex = 0;
+    computeRoute({ fit: null });
+    if (!state.route || state.error || state.route.samePlace) {
+      live.status = 'off';
+      live.errorText = '从当前位置暂时无法规划步行路线，已保留原本的分步导航。';
+      state.fromMode = 'place';
+      computeRoute({ fit: null });
+      renderNavPanel();
+      setLive(live.errorText);
+      return;
+    }
+    live.tracker = Follow.createTracker(state.route, fullRoutePoints());
+    live.result = live.tracker.snapshot();
+    live.status = live.result.quality === 'weak' ? 'weak' : 'following';
+    live.errorText = '';
+    live.code = '';
+    live.reroutes = 0;
+    live.nearNotified = false;
+    live.cameraFollow = true;
+    live.cameraPausedByUser = false;
+    renderNavPanel();
+    renderRouteLayer();
+    renderPins();
+    renderLocationLayer();
+    updateFollowMapUi();
+    recenterLiveView({ resetZoom: true });
+    startLiveWatch();
+    setLive(`实时跟随已开启，已从你的位置重新规划到${PLACE.get(state.toId).title}。`);
+  }
+
+  function startLiveFollowing() {
+    if (!state.navActive || !state.route) return;
+    const live = state.live;
+    if (LIVE_ACTIVE_STATUSES.includes(live.status) || live.status === 'acquiring' || live.status === 'arrived') return;
+    if (live.tracker && live.point && state.route.fromCurrentLocation) {
+      resumeLiveFollowing();
+      return;
+    }
+    if (state.route.fromCurrentLocation && state.location.status === 'located' && state.location.point) {
+      beginLiveFromPlannedLocation();
+      return;
+    }
+    acquireLiveFromHere();
+  }
+
+  function commitLiveSession() {
+    const live = state.live;
+    const hasLive = Boolean(live.tracker && live.point && LIVE_VIEW_STATUSES.includes(live.status));
+    if (hasLive) {
+      state.location = {
+        ...blankLocation(),
+        status: 'located',
+        point: { x: live.point.x, y: live.point.y },
+        raw: live.raw ? { ...live.raw } : null,
+        accuracy: live.accuracy,
+        timestamp: live.lastFixAt || Date.now(),
+        heading: live.heading
+      };
+      state.fromMode = 'location';
+      state.locationRequestId += 1;
+    }
+    detachLiveWatch();
+    state.live = blankLive();
+    updateFollowMapUi();
+    return hasLive;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 第一人称分段导航                                                    */
   /* ------------------------------------------------------------------ */
 
@@ -1612,6 +2201,9 @@
 
   function endNavigationState() {
     window.clearTimeout(navRefitTimer);
+    detachLiveWatch();
+    if (state.live.watching || state.live.tracker) state.live = blankLive();
+    updateFollowMapUi();
     state.navActive = false;
     state.navIndex = 0;
     state.drag = null;
@@ -1624,10 +2216,15 @@
 
   function exitNavigation(options = {}) {
     if (!state.navActive) return;
+    const hadLive = commitLiveSession();
     endNavigationState();
     refreshPane();
+    if (hadLive && state.fromMode === 'location' && state.location.status === 'located') {
+      computeRoute({ fit: null });
+    }
     renderPins();
     renderRouteLayer();
+    renderLocationLayer();
     renderNavSurfaceIfNeeded();
     fitRouteView();
     if (options.restoreFocus !== false) {
@@ -1645,10 +2242,91 @@
     return `${formatDistance(nextStep.distance || 0)}${nextStep.type === 'arrive' ? ' · 到达目的地前' : ''}`;
   }
 
+  function liveStatusLabel(status) {
+    return ({
+      following: '实时跟随中',
+      weak: '定位信号较弱',
+      rerouting: '正在重新规划',
+      paused: '已暂停',
+      arrived: '已到达',
+      error: '需要处理'
+    })[status] || '实时跟随';
+  }
+
+  function liveEtaText(result) {
+    if (!result) return '';
+    if (result.remainingMinutes <= 0 || result.remaining <= 0.05) return '即将到达';
+    return `约 ${result.remainingMinutes} 分钟`;
+  }
+
+  function liveHintText(live) {
+    if (live.errorText) return live.errorText;
+    if (live.status === 'weak') return '当前定位精度较低，蓝点仅供参考，暂不推进步骤或触发偏航重算。请到开阔处稍候。';
+    if (live.status === 'rerouting') return '检测到你偏离了原路线，正从当前位置重新规划。';
+    if (live.status === 'paused') return '位置更新已暂停。可以继续跟随，或切回手动分步导航。';
+    if (live.status === 'arrived') return '已到达终点附近，地图跟随结束。';
+    if (live.cameraPausedByUser) return '地图自动居中已暂停，蓝点和进度仍会更新。点击地图上的“回到我的位置”可恢复。';
+    return '跟着蓝点走，进度会自动更新。拖动或缩放地图会暂停自动居中。';
+  }
+
+  function renderLiveNavPanel(route, step) {
+    const live = state.live;
+    const result = live.result || {};
+    const total = route.steps.length;
+    const index = state.navIndex;
+    const nextStep = route.steps[index + 1] || null;
+    const isArrived = live.status === 'arrived' || Boolean(result.arrived);
+    const percent = clamp(Math.round((isArrived ? 1 : (Number(result.ratio) || 0)) * 100), 0, 100);
+    const remaining = isArrived ? 0 : Math.max(0, Number(result.remaining) || 0);
+    const accuracy = Number(live.accuracy);
+    const accuracyText = Number.isFinite(accuracy) && accuracy > 0 ? `定位精度约 ±${Math.round(accuracy)} m` : '正在确认定位精度';
+    const stateClass = esc(live.status || 'following');
+    const arrowClass = step.type === 'depart'
+      ? 'nav-arrow nav-arrow--depart'
+      : (step.type === 'finish' || step.type === 'arrive' ? 'nav-arrow nav-arrow--finish' : 'nav-arrow nav-arrow--turn');
+    const mainIcon = step.type === 'depart' || step.type === 'finish' ? 'flag' : (step.type === 'arrive' ? 'pin' : 'up');
+    const arrowStyle = step.type === 'walk' && Number.isFinite(Number(live.heading) || Number(step.bearing))
+      ? ` style="--bearing:${fmt(Number.isFinite(Number(live.heading)) ? Number(live.heading) : Number(step.bearing), 1)}deg"`
+      : '';
+    const eyebrow = isArrived ? '抵达目的地' : ({ depart: '准备出发', arrive: '即将到达', finish: '抵达目的地' }[step.type] || '实时跟随 · 沿途前行');
+    let nextCard;
+    if (isArrived) {
+      nextCard = `<div class="nav-next-card nav-next-card--finish"><span class="nav-next-card__label">${icon('flag')}终点</span><strong class="nav-next-card__title">${esc(PLACE.get(state.toId).title)}</strong><span class="nav-next-card__meta">本次步行已到达终点附近</span></div>`;
+    } else if (nextStep) {
+      nextCard = `<div class="nav-next-card"><span class="nav-next-card__label">${icon('route')}下一步</span><strong class="nav-next-card__title">${esc(nextStep.title)}</strong><span class="nav-next-card__meta">${esc(nextInstructionMeta(nextStep))}</span></div>`;
+    } else {
+      nextCard = `<div class="nav-next-card nav-next-card--finish"><span class="nav-next-card__label">${icon('flag')}终点</span><strong class="nav-next-card__title">${esc(PLACE.get(state.toId).title)}</strong><span class="nav-next-card__meta">继续跟随，留意终点</span></div>`;
+    }
+    let primary;
+    if (isArrived) {
+      primary = `<button type="button" class="nav-btn nav-btn--primary nav-btn--finish" id="navNextBtn">${icon('check')}<span>完成导航</span></button>`;
+    } else if (live.status === 'paused' || live.status === 'error') {
+      primary = `<button type="button" class="live-action live-action--primary" data-live-action="resume">${icon('locate')}<span>${live.status === 'error' ? '重试跟随' : '继续跟随'}</span></button>`;
+    } else if (live.status === 'rerouting') {
+      primary = `<button type="button" class="live-action live-action--primary" disabled>${icon('route')}<span>正在重新规划…</span></button>`;
+    } else {
+      primary = `<button type="button" class="live-action live-action--primary" data-live-action="pause">${icon('pause')}<span>暂停跟随</span></button>`;
+    }
+    const secondary = isArrived ? '' : `<button type="button" class="live-action" data-live-action="fallback">${icon('route')}<span>切回手动</span></button>`;
+    const reroutes = live.reroutes > 0 ? `<span class="live-hud__reroutes">已重规划 ${live.reroutes} 次</span>` : '';
+    let markup = `<div class="nav-top"><div class="nav-brand"><span class="nav-brand__mark" aria-hidden="true">${icon('route')}</span><div class="nav-brand__text"><span class="nav-brand__name">首义行</span><span class="nav-brand__sub">实时跟随</span></div></div><button type="button" class="nav-exit" id="navExitBtn">${icon('close')}<span>退出导航</span></button></div>`;
+    markup += `<div class="live-hud live-hud--${stateClass}"><div class="live-hud__head"><span class="live-hud__signal"><i aria-hidden="true"></i>${esc(liveStatusLabel(live.status))}</span><span class="live-hud__accuracy">${esc(accuracyText)}</span>${reroutes}</div>`
+      + `<div class="live-hud__metrics"><div class="live-hud__metric"><span>${isArrived ? '已到达终点附近' : '距离终点'}</span><strong>${isArrived ? '到达' : esc(formatDistance(remaining))}</strong><small>${esc(isArrived ? '本次实时跟随结束' : liveEtaText(result))}</small></div><div class="live-hud__metric"><span>路线进度</span><strong>${percent}%</strong><small>第 ${index + 1} / ${total} 步</small></div></div>`
+      + `<div class="live-hud__meter" role="progressbar" aria-label="实时路线进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div><p class="live-hud__hint">${icon('info')}<span>${esc(liveHintText(live))}</span></p></div>`;
+    markup += `<div class="nav-step nav-step--live"><div class="${arrowClass}"${arrowStyle} aria-hidden="true">${icon(mainIcon)}</div><div class="nav-instruction"><span class="nav-eyebrow">${esc(eyebrow)}</span><h2>${esc(step.title)}</h2><p class="nav-detail">${esc(stepDetail(step))}</p></div>${nextCard}<div class="live-actions">${primary}${secondary}</div></div>`;
+    els.navPanel.classList.remove('has-live-cta');
+    els.navPanel.innerHTML = markup;
+    updateFollowMapUi();
+  }
+
   function renderNavPanel() {
     const route = state.route;
     const step = currentStep();
     if (!route || !step) return;
+    if (state.live.tracker && state.live.result && route.fromCurrentLocation) {
+      renderLiveNavPanel(route, step);
+      return;
+    }
     const steps = route.steps;
     const total = steps.length;
     const index = state.navIndex;
@@ -1674,8 +2352,15 @@
     const primaryIcon = isFinish ? 'check' : 'right';
     let markup = `<div class="nav-top"><div class="nav-brand"><span class="nav-brand__mark" aria-hidden="true">${icon('route')}</span><div class="nav-brand__text"><span class="nav-brand__name">首义行</span><span class="nav-brand__sub">步行导航</span></div></div><button type="button" class="nav-exit" id="navExitBtn">${icon('close')}<span>退出导航</span></button></div>`;
     markup += `<div class="nav-progress"><div class="nav-progress__row"><span>第 ${index + 1} 步 / 共 ${total} 步</span><b>${percent}%</b></div><div class="nav-progress__track"><div class="nav-progress__fill" style="width:${percent}%"></div></div><div class="nav-progress__ticks" aria-hidden="true">${ticks}</div></div>`;
+    const live = state.live;
+    const acquiring = live.status === 'acquiring';
+    const liveLabel = acquiring ? '正在开启实时跟随…' : (live.errorText ? '重试实时跟随' : '实时跟随');
+    const liveNote = live.errorText || (acquiring ? '正在获取当前位置与精度，请稍候。' : '持续定位，自动推进步骤；偏离路线会提示并重算。');
+    markup += `<button type="button" class="live-cta" id="liveStartBtn"${acquiring ? ' disabled' : ''}>${icon('locate')}<span class="live-cta__text"><strong>${esc(liveLabel)}</strong><small>${esc(liveNote)}</small></span>${icon('right')}</button>`;
     markup += `<div class="nav-step"><div class="${arrowClass}"${arrowStyle} aria-hidden="true">${icon(mainIcon)}</div><div class="nav-instruction"><span class="nav-eyebrow">${esc(eyebrow)}</span><h2>${esc(step.title)}</h2><p class="nav-detail">${esc(stepDetail(step))}</p></div>${nextCard}<div class="nav-actions"><button type="button" class="nav-btn" id="navPrevBtn"${index === 0 ? ' disabled' : ''}>${icon('arrow-left')}<span>上一步</span></button><button type="button" class="nav-btn nav-btn--primary${isFinish ? ' nav-btn--finish' : ''}" id="navNextBtn">${icon(primaryIcon)}<span>${primaryLabel}</span></button></div><p class="nav-footnote">${icon('info')}<span>导航按步行分段指引，请以现场道路与通行提示为准。</span></p></div>`;
+    els.navPanel.classList.add('has-live-cta');
     els.navPanel.innerHTML = markup;
+    updateFollowMapUi();
   }
 
   function goToStep(index) {
@@ -1697,6 +2382,8 @@
   function enterNavigation(stepIndex = 0) {
     if (!state.route || state.route.samePlace || state.error || !state.route.steps || !state.route.steps.length) return;
     closePopover(false);
+    detachLiveWatch();
+    state.live = blankLive();
     state.navActive = true;
     state.navIndex = clamp(stepIndex, 0, state.route.steps.length - 1);
     state.expanded = false;
@@ -1708,16 +2395,17 @@
     renderNavPanel();
     renderRouteLayer();
     renderPins();
-    fitStepView();
+    renderLocationLayer();
+    refitNavigationView();
     const step = currentStep();
     if (step) setLive(`开始导航。第 ${state.navIndex + 1} 步，共 ${state.route.steps.length} 步：${step.title}。${stepDetail(step)}`);
     window.requestAnimationFrame(() => {
-      fitStepView();
+      refitNavigationView();
       const primary = $('#navNextBtn', els.navPanel);
       if (primary) primary.focus({ preventScroll: true });
     });
     window.clearTimeout(navRefitTimer);
-    navRefitTimer = window.setTimeout(() => { if (state.navActive) fitStepView(); }, 390);
+    navRefitTimer = window.setTimeout(() => { if (state.navActive) refitNavigationView(); updateFollowMapUi(); }, 390);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1767,6 +2455,7 @@
       state.view.y = state.drag.viewY - dy * (state.view.h / Math.max(1, wrapRect.height));
       state.viewMode = 'free';
       applyView();
+      suspendLiveCamera();
       return;
     }
     const hit = svgTargetPlace(event.target);
@@ -1810,6 +2499,7 @@
     };
     state.viewMode = 'free';
     applyView();
+    suspendLiveCamera();
     hideTooltip();
   }
 
@@ -1979,7 +2669,15 @@
     els.zoomOutBtn.addEventListener('click', () => zoomAroundCenter(0.8));
     els.fitBtn.addEventListener('click', () => {
       hideTooltip();
-      if (state.navActive) fitStepView(); else fitAllView();
+      if (state.navActive) {
+        if (state.live.point && LIVE_VIEW_STATUSES.includes(state.live.status)) {
+          state.live.cameraFollow = true;
+          state.live.cameraPausedByUser = false;
+          updateFollowMapUi();
+        }
+        refitNavigationView();
+        if (state.live.tracker) setLive('已让地图重新跟随你的位置。');
+      } else fitAllView();
     });
     els.poiToggle.addEventListener('click', () => {
       state.showPois = !state.showPois;
@@ -1996,6 +2694,15 @@
     els.navPanel.addEventListener('click', (event) => {
       const exitButton = event.target.closest('#navExitBtn');
       if (exitButton) { exitNavigation({ restoreFocus: true }); return; }
+      const liveButton = event.target.closest('[data-live-action]');
+      if (liveButton) {
+        const action = liveButton.getAttribute('data-live-action');
+        if (action === 'pause') pauseLiveFollowing();
+        else if (action === 'resume') startLiveFollowing();
+        else if (action === 'fallback') fallbackToManual();
+        return;
+      }
+      if (event.target.closest('#liveStartBtn')) { startLiveFollowing(); return; }
       const prevButton = event.target.closest('#navPrevBtn');
       if (prevButton) {
         if (state.navIndex > 0) goToStep(state.navIndex - 1);
@@ -2008,6 +2715,18 @@
         else goToStep(state.navIndex + 1);
       }
     });
+    if (els.followRecenterBtn) {
+      els.followRecenterBtn.addEventListener('click', () => {
+        if (!state.live.point || !state.navActive) return;
+        if (!LIVE_VIEW_STATUSES.includes(state.live.status)) return;
+        state.live.cameraFollow = true;
+        state.live.cameraPausedByUser = false;
+        updateFollowMapUi();
+        recenterLiveView();
+        updateFollowMapUi();
+        setLive('地图已重新居中到你的位置，继续自动跟随。');
+      });
+    }
 
     if (typeof ResizeObserver === 'function') {
       const observer = new ResizeObserver(() => {
@@ -2077,6 +2796,7 @@
     refreshPane();
     computeRoute({ fit: 'all' });
     bindEvents();
+    updateFollowMapUi();
     maybeAutoLocateFromQuery();
   }
 
