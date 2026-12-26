@@ -13,7 +13,7 @@ data class RouteStep(
     val distance: Float, val distanceText: String, val points: List<PointF>, val synthetic: Boolean
 )
 data class RouteResult(
-    val fromId: String, val toId: String, val modeId: String, val modeLabel: String,
+    val campusId: String, val fromId: String, val toId: String, val modeId: String, val modeLabel: String,
     val distance: Float, val distanceText: String, val minutes: Int, val minutesText: String,
     val kcal: Int, val shadePct: Int, val shadeLabel: String, val steps: List<RouteStep>,
     val path: List<PointF>, val syntheticPct: Int, val samePlace: Boolean
@@ -77,14 +77,22 @@ object CampusNavigator {
         }
     }
 
-    fun route(campus: CampusData, fromId: String, toId: String, modeId: String): RouteResult {
-        val from = campus.place(fromId) ?: campus.places.first()
+    fun route(campus: CampusData, fromId: String, toId: String, modeId: String): RouteResult =
+        routed(campus, fromId, null, toId, modeId)
+
+    /** 从任意地图坐标出发：先直线接驳到最近步道节点，再按原路网寻路。 */
+    fun routeFromPoint(campus: CampusData, start: PointF, toId: String, modeId: String): RouteResult =
+        routed(campus, "", start, toId, modeId)
+
+    private fun routed(campus: CampusData, fromId: String, start: PointF?, toId: String, modeId: String): RouteResult {
+        val fromHere = start != null
+        val from = campus.place(fromId)
         val to = campus.place(toId) ?: campus.places.last()
         val mode = modes.firstOrNull { it.id == modeId } ?: modes[0]
-        if (from.id == to.id) {
-            val p = campus.graph.nodes[from.node]
+        if (!fromHere && from?.id == to.id) {
+            val p = campus.graph.nodes[from?.node ?: 0]
             return RouteResult(
-                from.id, to.id, mode.id, mode.label, 0f, "0 m", 0, "0 分钟", 0, 100, "就在此处",
+                campus.id, from?.id ?: "", to.id, mode.id, mode.label, 0f, "0 m", 0, "0 分钟", 0, 100, "就在此处",
                 listOf(RouteStep(0, "finish", "到达${to.title}", to.fact.ifBlank { "你已在这里" }, 0f, "", listOf(PointF(p.x, p.y)), false)),
                 listOf(PointF(p.x, p.y)), 0, true
             )
@@ -101,11 +109,15 @@ object CampusNavigator {
             val deficit = 1f - e.shade.coerceIn(0f, 1f)
             return e.length * (1f + mode.weight * deficit * deficit)
         }
+        val startNode = if (fromHere && start != null) nodes.indices.minByOrNull { i ->
+            val dx = nodes[i].x - start.x; val dy = nodes[i].y - start.y
+            dx * dx + dy * dy
+        } ?: 0 else from!!.node
         val dist = FloatArray(n) { Float.POSITIVE_INFINITY }
         val prevNode = IntArray(n) { -1 }
         val prevEdge = IntArray(n) { -1 }
         val used = BooleanArray(n)
-        dist[from.node] = 0f
+        dist[startNode] = 0f
         repeat(n) {
             var u = -1
             var best = Float.POSITIVE_INFINITY
@@ -124,7 +136,7 @@ object CampusNavigator {
         if (prevNode[to.node] == -1) error("暂未找到可步行路线")
         val edgeIndices = mutableListOf<Int>()
         var back = to.node
-        while (back != from.node) {
+        while (back != startNode) {
             val pe = prevEdge[back]
             if (pe < 0) error("暂未找到可步行路线")
             edgeIndices.add(pe)
@@ -132,11 +144,17 @@ object CampusNavigator {
         }
         edgeIndices.reverse()
 
-        var cur = from.node
-        val path = mutableListOf(PointF(nodes[cur].x, nodes[cur].y))
-        var total = 0f
+        var cur = startNode
+        val accessLength = if (fromHere && start != null) {
+            kotlin.math.sqrt((nodes[startNode].x - start.x) * (nodes[startNode].x - start.x) + (nodes[startNode].y - start.y) * (nodes[startNode].y - start.y))
+        } else 0f
+        val path = mutableListOf<PointF>().apply {
+            if (fromHere && start != null) add(PointF(start.x, start.y))
+            add(PointF(nodes[cur].x, nodes[cur].y))
+        }
+        var total = accessLength
         var weighted = 0f
-        var syntheticLength = 0f
+        var syntheticLength = accessLength
         for (ei in edgeIndices) {
             val e = edges[ei]
             val next = if (e.a == cur) e.b else e.a
@@ -148,7 +166,10 @@ object CampusNavigator {
         }
 
         val groups = mutableListOf<Group>()
-        cur = from.node
+        cur = startNode
+        if (fromHere && start != null && accessLength > 0.35f) {
+            groups.add(Group(accessType = "access-start", edges = 1, points = mutableListOf(PointF(start.x, start.y), PointF(nodes[cur].x, nodes[cur].y)), length = accessLength, shade = 0f, synthetic = true, name = "接驳步道", kind = "access"))
+        }
         for (ei in edgeIndices) {
             val e = edges[ei]
             val next = if (e.a == cur) e.b else e.a
@@ -180,7 +201,8 @@ object CampusNavigator {
         for (g in groups) {
             when (g.accessType) {
                 "access-start" -> if (g.length > 0.35f) steps.add(
-                    RouteStep(steps.size, "depart", "从${from.title}出发", "接驳至$firstRoadName", g.length, formatDistance(g.length), g.points.toList(), false)
+                    if (fromHere) RouteStep(steps.size, "depart", "从我的位置出发", "直线接驳至最近步道 · 仅作示意", g.length, formatDistance(g.length), g.points.toList(), true)
+                    else RouteStep(steps.size, "depart", "从${from?.title ?: "起点"}出发", "接驳至$firstRoadName", g.length, formatDistance(g.length), g.points.toList(), false)
                 )
                 "" -> {
                     val dir = direction(campus, g.points)
@@ -201,7 +223,7 @@ object CampusNavigator {
         val minutes = maxOf(1, ceil(total / WALK_SPEED).toInt())
         val shadeAvg = weighted / maxOf(total, 0.001f)
         return RouteResult(
-            fromId = from.id, toId = to.id, modeId = mode.id, modeLabel = mode.label,
+            campusId = campus.id, fromId = if (fromHere) "" else from?.id ?: "", toId = to.id, modeId = mode.id, modeLabel = mode.label,
             distance = total, distanceText = formatDistance(total), minutes = minutes, minutesText = formatMinutes(minutes),
             kcal = maxOf(1, (total * 0.062f).roundToInt()), shadePct = (shadeAvg * 100f).roundToInt().coerceIn(0, 100),
             shadeLabel = shadeLabel(shadeAvg), steps = steps, path = path,

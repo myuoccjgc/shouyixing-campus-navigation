@@ -55,7 +55,7 @@ fun HomeScreen(
     campus: CampusData, route: RouteResult, modeId: String, selectedPlaceId: String?,
     onMode: (String) -> Unit, onPickFrom: () -> Unit, onPickTo: () -> Unit, onSwap: () -> Unit,
     onPlaceTap: (String) -> Unit, onDismissPlace: () -> Unit, onSelectPlaceAs: (String, String) -> Unit,
-    onStart: () -> Unit
+    onStart: () -> Unit, location: LocationController, onLocate: () -> Unit, routeFromHere: Boolean
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 860.dp
@@ -66,6 +66,8 @@ fun HomeScreen(
                 ) {
                     HomeIntro(campus, large = true)
                     Spacer(Modifier.height(14.dp))
+                    LocationBanner(campus, location, routeFromHere, onLocate)
+                    Spacer(Modifier.height(10.dp))
                     if (selectedPlaceId != null) campus.place(selectedPlaceId)?.let {
                         SelectedPlaceCard(it, campus, onDismissPlace, onSelectPlaceAs); Spacer(Modifier.height(12.dp))
                     }
@@ -80,12 +82,15 @@ fun HomeScreen(
                     Text("离线路线与示意时间仅供参考，请以现场道路和学校管理要求为准。", color = Glass.Muted, fontSize = 10.5.sp, lineHeight = 16.sp)
                 }
                 Spacer(Modifier.width(14.dp))
-                MapPanel(campus, route, onPlaceTap, Modifier.weight(1f).fillMaxHeight())
+                MapPanel(campus, route, onPlaceTap, location, Modifier.weight(1f).fillMaxHeight())
             }
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 108.dp)) {
                 Box(Modifier.fillMaxWidth().height(365.dp).padding(start = 16.dp, end = 16.dp, top = 2.dp)) {
-                    MapPanel(campus, route, onPlaceTap, Modifier.fillMaxSize())
+                    MapPanel(campus, route, onPlaceTap, location, Modifier.fillMaxSize())
+                }
+                Box(Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp)) {
+                    LocationBanner(campus, location, routeFromHere, onLocate)
                 }
                 if (selectedPlaceId != null) campus.place(selectedPlaceId)?.let {
                     Box(Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp)) {
@@ -137,7 +142,7 @@ private fun HomeIntro(campus: CampusData, large: Boolean) {
 }
 
 @Composable
-private fun MapPanel(campus: CampusData, route: RouteResult, onPlaceTap: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun MapPanel(campus: CampusData, route: RouteResult, onPlaceTap: (String) -> Unit, location: LocationController, modifier: Modifier = Modifier) {
     var percent by remember { mutableIntStateOf(100) }
     var mapView by remember { mutableStateOf<CampusMapView?>(null) }
     val shape = RoundedCornerShape(28.dp)
@@ -155,6 +160,7 @@ private fun MapPanel(campus: CampusData, route: RouteResult, onPlaceTap: (String
                 view.onZoomChange = { v -> percent = v }
                 view.setCampus(campus)
                 view.setRouteInfo(route, route.fromId, route.toId)
+                view.setUserLocation(campus.id, location.fix)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -192,6 +198,40 @@ private fun MapPanel(campus: CampusData, route: RouteResult, onPlaceTap: (String
             "单指拖动 · 双指缩放", color = Glass.Sub, fontSize = 9.sp,
             modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xD91B2129)).padding(horizontal = 8.dp, vertical = 6.dp)
         )
+    }
+}
+
+@Composable
+private fun LocationBanner(campus: CampusData, location: LocationController, routeFromHere: Boolean, onLocate: () -> Unit) {
+    val f = location.fix
+    val distance = f?.let { CampusGeo.distanceToOrigin(campus.id, it) }
+    val nearby = distance != null && distance <= 3000f
+    val title = when {
+        location.message != null -> location.message!!
+        f == null && location.tracking -> "正在获取当前位置…"
+        f == null -> "使用当前位置出发"
+        nearby -> "已定位 · 精度约 ±${f.accuracy.toInt()} m"
+        else -> "已定位，但不在当前校区附近"
+    }
+    val detail = when {
+        f == null -> "点击后由系统询问定位权限；经纬度只在本机换算，不上传、不留存"
+        nearby -> if (routeFromHere) "起点已设为我的位置 · 点击可刷新定位" else "点击定位我，自动把起点设为当前位置"
+        else -> "距${campus.campus}中心约 ${((distance ?: 0f) / 1000f).let { String.format(java.util.Locale.US, "%.1f", it) }} km，仍可离线查看地图"
+    }
+    val shape = RoundedCornerShape(18.dp)
+    Pressable(onClick = onLocate, modifier = Modifier.fillMaxWidth().clip(shape).background(Color(0xCC1D2732)).border(1.dp, if (nearby) Glass.Lavender.copy(alpha = 0.5f) else Glass.Line, shape)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).clip(CircleShape).background(if (nearby) Color(0x332F9BFF) else Color(0x22FFFFFF)), contentAlignment = Alignment.Center) {
+                Text(if (nearby) "●" else "◎", color = if (nearby) Color(0xFF64B5FF) else Glass.Lavender, fontSize = 17.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Glass.Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(detail, color = Glass.Sub, fontSize = 9.5.sp, lineHeight = 14.sp)
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(if (location.tracking) "刷新" else "定位我", color = Glass.Lavender, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x14FFFFFF)).padding(horizontal = 9.dp, vertical = 6.dp))
+        }
     }
 }
 
@@ -250,8 +290,9 @@ private fun PlannerCard(
     campus: CampusData, route: RouteResult, fromId: String, toId: String,
     onPickFrom: () -> Unit, onPickTo: () -> Unit, onSwap: () -> Unit
 ) {
-    val from = campus.place(fromId) ?: return
+    val from = campus.place(fromId)
     val to = campus.place(toId) ?: return
+    val fromTitle = from?.title ?: "我的位置"
     Column(Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), Glass.Card).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("路线规划", color = Glass.Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -267,7 +308,7 @@ private fun PlannerCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        FieldRow("起点", from.title, Glass.Lavender, onPickFrom)
+        FieldRow("起点", fromTitle, Glass.Lavender, onPickFrom)
         Spacer(Modifier.height(7.dp))
         FieldRow("终点", to.title, Glass.Peach, onPickTo)
     }

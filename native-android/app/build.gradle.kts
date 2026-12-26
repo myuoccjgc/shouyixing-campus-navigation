@@ -14,8 +14,8 @@ android {
         applicationId = "com.myuoccjgc.shouyixing"
         minSdk = 23
         targetSdk = 35
-        versionCode = 10800
-        versionName = "1.8.0"
+        versionCode = 10801
+        versionName = "1.8.1"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
     }
 

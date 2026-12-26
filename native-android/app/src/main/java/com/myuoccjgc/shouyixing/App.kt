@@ -1,7 +1,11 @@
 package com.myuoccjgc.shouyixing
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +35,8 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 
 private const val TAB_HOME = "home"
 private const val TAB_EXPLORE = "explore"
@@ -75,8 +82,39 @@ fun ShouyiApp() {
     var selectedPlaceId by remember { mutableStateOf<String?>(null) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var navActive by rememberSaveable { mutableStateOf(false) }
+    var routeFromHere by rememberSaveable { mutableStateOf(false) }
+    var pendingLocate by remember { mutableStateOf(false) }
+    val location = remember(context) { LocationController(context) }
+    DisposableEffect(Unit) { onDispose { location.stop() } }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.any { it }) location.refresh() else { location.onPermissionDenied(); pendingLocate = false }
+    }
+    fun locateMe() {
+        pendingLocate = true
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) location.refresh() else permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
     val campus = campuses.firstOrNull { it.id == campusId } ?: campuses[0]
-    val route = remember(campusId, fromId, toId, modeId) { CampusNavigator.route(campus, fromId, toId, modeId) }
+    val fix = location.fix
+    LaunchedEffect(fix, pendingLocate) {
+        val f = fix
+        if (pendingLocate && f != null) {
+            val near = CampusGeo.nearestCampus(f)
+            if (near != campusId) {
+                val next = campuses.firstOrNull { it.id == near }
+                if (next != null) { campusId = near; fromId = defaultFrom(next).id; toId = defaultTo(next).id; modeId = "recommended"; selectedPlaceId = null; navActive = false }
+            }
+            routeFromHere = CampusGeo.distanceToOrigin(near, f) <= 3000f
+            pendingLocate = false
+        }
+    }
+    val route = remember(campusId, fromId, toId, modeId, routeFromHere, fix?.latitude, fix?.longitude) {
+        val planned = if (routeFromHere && fix != null) runCatching {
+            CampusNavigator.routeFromPoint(campus, CampusGeo.toMap(campusId, fix.latitude, fix.longitude), toId, modeId)
+        }.getOrNull() else null
+        planned ?: CampusNavigator.route(campus, fromId, toId, modeId)
+    }
 
     fun switchCampus(id: String) {
         if (id == campusId) return
@@ -87,6 +125,7 @@ fun ShouyiApp() {
         modeId = "recommended"
         selectedPlaceId = null
         navActive = false
+        routeFromHere = false
     }
 
     fun openUrl(url: String) {
@@ -108,15 +147,16 @@ fun ShouyiApp() {
                         when (tab) {
                             TAB_HOME -> HomeScreen(
                                 campus, route, modeId, selectedPlaceId, onMode = { modeId = it },
-                                onPickFrom = { pickerTarget = "from" }, onPickTo = { pickerTarget = "to" },
-                                onSwap = { val t = fromId; fromId = toId; toId = t; navActive = false },
+                                onPickFrom = { routeFromHere = false; pickerTarget = "from" }, onPickTo = { pickerTarget = "to" },
+                                onSwap = { routeFromHere = false; val t = fromId; fromId = toId; toId = t; navActive = false },
                                 onPlaceTap = { selectedPlaceId = it },
                                 onDismissPlace = { selectedPlaceId = null },
                                 onSelectPlaceAs = { id, target ->
-                                    if (target == "from") fromId = id else toId = id
+                                    if (target == "from") { fromId = id; routeFromHere = false } else toId = id
                                     selectedPlaceId = null
                                 },
-                                onStart = { navActive = true }
+                                onStart = { navActive = true },
+                                location = location, onLocate = ::locateMe, routeFromHere = routeFromHere
                             )
                             TAB_EXPLORE -> ExploreScreen(campus, onSelectPlace = { id ->
                                 if (fromId == id) {
@@ -139,13 +179,16 @@ fun ShouyiApp() {
                     campus = campus, title = if (pickerTarget == "from") "起点在哪里？" else "终点去哪里？",
                     currentId = if (pickerTarget == "from") fromId else toId,
                     onSelect = { id ->
-                        if (pickerTarget == "from") fromId = id else toId = id
+                        if (pickerTarget == "from") { fromId = id; routeFromHere = false } else toId = id
                         selectedPlaceId = null; pickerTarget = null; navActive = false
                     }, onDismiss = { pickerTarget = null }
                 )
             }
             if (navActive) {
-                NavigationOverlay(route, from = campus.place(route.fromId), to = campus.place(route.toId), onExit = { navActive = false })
+                NativeLiveNavigationOverlay(
+                    route, campus = campus, from = campus.place(route.fromId), to = campus.place(route.toId),
+                    onExit = { navActive = false; location.stop() }, location = location, onNeedLocation = ::locateMe
+                )
             }
         }
     }

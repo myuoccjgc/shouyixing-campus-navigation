@@ -34,6 +34,8 @@ class CampusMapView @JvmOverloads constructor(context: Context, attrs: Attribute
     private var route: RouteResult? = null
     private var fromId: String = ""
     private var toId: String = ""
+    private var userWorld: PointF? = null
+    private var userAccuracy: Float = 0f
     private var baseScale = 1f
     private var zoom = 1f
     private var centerX = 0f
@@ -117,6 +119,12 @@ class CampusMapView @JvmOverloads constructor(context: Context, attrs: Attribute
         route = result
         fromId = from
         toId = to
+        invalidate()
+    }
+
+    fun setUserLocation(campusId: String, location: UserLocation?) {
+        userWorld = if (location != null && campusId == campus?.id) CampusGeo.toMap(campusId, location.latitude, location.longitude) else null
+        userAccuracy = location?.accuracy ?: 0f
         invalidate()
     }
 
@@ -429,6 +437,26 @@ class CampusMapView @JvmOverloads constructor(context: Context, attrs: Attribute
                 drawEndpoint(from, "起", 0xFF9FC2FF.toInt())
                 drawEndpoint(to, "终", 0xFFFF9876.toInt())
             } else if (to != null) drawEndpoint(to, "终", 0xFFFF9876.toInt())
+        }
+        // 本机定位：精度圈 + 蓝点；位置不会离开设备。
+        userWorld?.let { w ->
+            val x = screenX(w.x)
+            val y = screenY(w.y)
+            if (x in -90f..width + 90f && y in -90f..height + 90f) {
+                val radius = (userAccuracy.coerceIn(3f, 500f) * zoom).coerceAtLeast(14f * density)
+                fill.color = 0x552F9BFF
+                canvas.drawCircle(x, y, radius, fill)
+                stroke.color = 0x883D9BFF.toInt()
+                stroke.strokeWidth = 1.2f * density
+                stroke.pathEffect = null
+                canvas.drawCircle(x, y, radius, stroke)
+                fill.color = 0xFFF5FAFF.toInt()
+                canvas.drawCircle(x, y, 11.5f * density, fill)
+                fill.color = 0xFF2487F5.toInt()
+                canvas.drawCircle(x, y, 8f * density, fill)
+                fill.color = 0xFFF5FAFF.toInt()
+                canvas.drawCircle(x, y, 2.5f * density, fill)
+            }
         }
     }
 }
