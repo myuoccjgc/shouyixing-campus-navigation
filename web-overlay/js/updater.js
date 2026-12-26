@@ -22,7 +22,9 @@
     downloadedBytes: 0,
     totalBytes: 0,
     dismissedTag: null,
-    message: ''
+    message: '',
+    rateLimited: false,
+    retryAt: 0
   };
 
   function $(id) {
@@ -134,7 +136,13 @@
     });
     var checkButton = $('updCheckBtn');
     if (checkButton) {
-      checkButton.addEventListener('click', function () { checkForUpdate(true); });
+      checkButton.addEventListener('click', function () {
+        if (state.rateLimited && state.status === 'error' && state.manual) {
+          window.open(RELEASES_URL, '_blank', 'noopener');
+          return;
+        }
+        checkForUpdate(true);
+      });
     }
     dialog.addEventListener('cancel', function (event) {
       if (state.downloading) {
@@ -171,7 +179,10 @@
     note.textContent = noteText();
     note.classList.toggle('is-error', state.status === 'error' && state.manual);
     button.disabled = state.checking || state.downloading;
-    button.textContent = state.checking ? '检查中…' : (state.status === 'available' ? '查看更新' : '检查更新');
+    if (state.checking) button.textContent = '检查中…';
+    else if (state.status === 'available') button.textContent = '查看更新';
+    else if (state.rateLimited && state.status === 'error' && state.manual) button.textContent = '前往发布页';
+    else button.textContent = '检查更新';
   }
 
   function renderDialog() {
@@ -290,7 +301,16 @@
       headers: { Accept: 'application/vnd.github+json' }
     });
     if (!response.ok) {
-      if (response.status === 403 || response.status === 429) throw new Error('GitHub 请求过于频繁，请稍后再试');
+      if (response.status === 403 || response.status === 429) {
+        var limited = new Error('GitHub 请求过于频繁，请稍后再试');
+        limited.rateLimited = true;
+        var retryAfter = Number(response.headers.get('retry-after'));
+        var resetAt = Number(response.headers.get('x-ratelimit-reset')) * 1000;
+        if (isFinite(retryAfter) && retryAfter > 0) limited.retryAt = Date.now() + retryAfter * 1000;
+        else if (isFinite(resetAt) && resetAt > Date.now()) limited.retryAt = resetAt;
+        else limited.retryAt = Date.now() + 10 * 60 * 1000;
+        throw limited;
+      }
       throw new Error('无法获取最新版本信息（' + response.status + '）');
     }
     var release = await response.json();
@@ -313,6 +333,8 @@
     try {
       var latest = await fetchLatestRelease();
       state.checking = false;
+      state.rateLimited = false;
+      state.retryAt = 0;
       if (isNewer(latest.version, state.currentVersion)) {
         state.release = latest;
         state.status = 'available';
@@ -329,7 +351,14 @@
     } catch (error) {
       state.checking = false;
       state.status = 'error';
-      state.message = (error && error.message) || '检查更新失败，请稍后重试';
+      state.rateLimited = !!(error && error.rateLimited);
+      state.retryAt = state.rateLimited ? (error.retryAt || Date.now() + 10 * 60 * 1000) : 0;
+      if (state.rateLimited) {
+        var minutes = Math.max(1, Math.ceil((state.retryAt - Date.now()) / 60000));
+        state.message = 'GitHub 公共接口暂时限流，约 ' + minutes + ' 分钟后可重试；也可以前往发布页下载最新版 APK';
+      } else {
+        state.message = (error && error.message) || '检查更新失败，请稍后重试';
+      }
       if (manual) render();
       else renderAbout();
       return null;
