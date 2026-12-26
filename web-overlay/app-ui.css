@@ -1117,14 +1117,20 @@ body.is-app-navigating .app-toast {
 @media (max-width: 980px) {
   html,
   body {
-    height: auto;
-    min-height: 100%;
+    height: 100%;
+    min-height: 0;
   }
 
+  /*
+   * 底部胶囊是“常驻底栏”，不是盖在内容上的遮罩。
+   * 手机端让 .app 自己成为滚动视口，body 只留下底部安全留白给胶囊；
+   * 这样即使系统字体放大、内容变高，列表和表单也永远不会被底栏压住。
+   */
   body {
-    padding-bottom: calc(90px + env(safe-area-inset-bottom));
-    overflow-x: hidden;
-    overflow-y: auto;
+    height: 100dvh;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    overflow: hidden;
+    background: #f4efe3;
   }
 
   body.is-app-navigating {
@@ -1135,9 +1141,12 @@ body.is-app-navigating .app-toast {
     display: flex;
     flex-direction: column;
     width: 100%;
-    height: auto;
-    min-height: 100dvh;
-    overflow: visible;
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
     background: #e5ece0;
   }
 
@@ -1208,7 +1217,7 @@ body.is-app-navigating .app-toast {
   }
 
   .app[data-app-tab="home"]:not(.is-navigating) .map-legend {
-    bottom: 12px;
+    bottom: 34px;
   }
 
   .app[data-app-tab="home"]:not(.is-navigating) .map-compass {

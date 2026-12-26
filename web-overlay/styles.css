@@ -3269,7 +3269,7 @@ dialog {
   }
 
   .map-legend {
-    bottom: 12px;
+    bottom: 34px;
     left: 13px;
     max-width: calc(100% - 84px);
     gap: 5px 10px;
@@ -3301,8 +3301,13 @@ dialog {
   }
 
   .map-attribution {
-    right: 10px;
+    right: auto;
+    left: 13px;
     bottom: 10px;
+    max-width: calc(100% - 26px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     padding: 2px 6px;
     font-size: 8px;
     background: rgba(248, 245, 236, 0.86);

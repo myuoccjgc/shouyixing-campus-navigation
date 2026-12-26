@@ -78,6 +78,7 @@
       meView.hidden = tab !== 'me';
       if (!options || options.initial !== true) {
         saveTab(tab);
+        app.scrollTop = 0;
         window.scrollTo(0, 0);
       }
       if (tab === 'explore') renderExplore();
