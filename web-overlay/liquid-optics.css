@@ -1,0 +1,368 @@
+/* ============================================================
+   首义行 · Liquid Optics
+   Glasmio-inspired interaction layer for the web app.
+   Keeps the maps semantic and the glass readable; adds a moving
+   specular response, a springy press, a travelling dock lens and
+   softly dispersive rims. No external fonts, images or libraries.
+   ============================================================ */
+
+:root {
+  --lg-optics-spring: cubic-bezier(0.22, 1.32, 0.38, 1);
+  --lg-optics-glide: cubic-bezier(0.2, 0.9, 0.26, 1);
+}
+
+/* ---------- 1 · Prismatic rims ------------------------------------------------
+   A one-pixel lens rim: cool mint on one shoulder, peach on the other.
+   It is only a border mask, so it never tints the content underneath. */
+
+.planner-card,
+.explore-card,
+.me-list,
+.picker,
+.about,
+.upd-card {
+  position: relative;
+}
+
+.planner-card::after,
+.map-wrap::after,
+.app-dock::after,
+.explore-card::after,
+.me-list::after,
+.location-card::after,
+.picker::after,
+.about::after,
+.upd-card::after,
+.app-toast::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    rgba(255, 255, 255, 0) 4%,
+    rgba(255, 255, 255, 0.92) 16%,
+    rgba(159, 245, 225, 0.8) 27%,
+    rgba(255, 178, 148, 0.56) 40%,
+    rgba(255, 255, 255, 0.08) 54%,
+    rgba(147, 216, 255, 0.55) 73%,
+    rgba(208, 194, 255, 0.44) 84%,
+    rgba(255, 255, 255, 0) 97%
+  );
+  background-size: 260% 100%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.72;
+  animation: lg-optics-prism 15s ease-in-out infinite alternate;
+}
+
+.map-wrap::after {
+  z-index: 9;
+  opacity: 0.58;
+  animation-duration: 19s;
+}
+
+.app-dock::after {
+  padding: 1.15px;
+  z-index: 6;
+  opacity: 0.74;
+  animation-duration: 11s;
+}
+
+.app-toast::after {
+  opacity: 0.5;
+}
+
+@keyframes lg-optics-prism {
+  0% { background-position: 0% 0; }
+  100% { background-position: 100% 0; }
+}
+
+/* ---------- 2 · Pointer-following specular light -----------------------------
+   JS gives every tactile control an empty .lg-specular (aria-hidden). The light
+   lives at z-index -1 inside the control's own stacking context: on top of the
+   glass fill but below the icon, so it never lowers text contrast. */
+
+/* Zero-specificity positioning keeps authored absolute/fixed controls (for
+   example .about__close) exactly where they were; ordinary static buttons
+   become the containing block for their specular layer. */
+:where(.lg-tactile) {
+  position: relative;
+}
+
+.lg-tactile {
+  isolation: isolate;
+  -webkit-tap-highlight-color: transparent;
+  transform-origin: 50% 55%;
+}
+
+.lg-tactile > .lg-specular {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  background:
+    radial-gradient(
+      circle at var(--lg-hx, 32%) var(--lg-hy, 24%),
+      rgba(255, 255, 255, 0.94) 0,
+      rgba(224, 255, 248, 0.58) 12%,
+      rgba(160, 242, 228, 0.3) 26%,
+      rgba(255, 180, 150, 0.17) 39%,
+      transparent 62%
+    );
+  mix-blend-mode: screen;
+  transition: opacity 0.34s var(--lg-ease, ease);
+}
+
+.lg-tactile.is-glass-hover > .lg-specular,
+.lg-tactile.is-glass-pressed > .lg-specular {
+  opacity: 0.48;
+}
+
+.lg-tactile.is-glass-pressed > .lg-specular {
+  opacity: 0.92;
+  transition-duration: 0.07s;
+}
+
+/* Dark glass controls: the highlight is warmer and a little more present. */
+.primary-btn.lg-tactile > .lg-specular,
+.nav-btn--primary.lg-tactile > .lg-specular {
+  background:
+    radial-gradient(
+      circle at var(--lg-hx, 30%) var(--lg-hy, 20%),
+      rgba(255, 255, 255, 0.95) 0,
+      rgba(185, 255, 238, 0.55) 15%,
+      rgba(126, 226, 209, 0.26) 31%,
+      transparent 64%
+    );
+}
+
+/* Most controls already had their own active transform. Tactile lift uses the
+   independent `scale` property; dock buttons hand their transform to the lens. */
+.app-dock .app-dock__btn.lg-tactile:active {
+  transform: none;
+}
+
+/* ---------- 3 · Travelling glass lens for the dock ----------------------------
+   The lens is injected once by liquid-optics.js. The buttons keep their normal
+   click/focus behaviour and sit above it. The lens glides, stretches and settles
+   with a slight elastic overshoot. */
+
+.app-dock.lg-dock-ready {
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.app-dock > .lg-dock-lens {
+  position: absolute;
+  z-index: 1;
+  top: var(--lg-dock-y, 6px);
+  left: var(--lg-dock-x, 6px);
+  width: var(--lg-dock-w, 96px);
+  height: var(--lg-dock-h, 44px);
+  display: block;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(120% 160% at 24% 0%, #fff 0%, rgba(255, 255, 255, 0.7) 32%, rgba(185, 242, 228, 0.42) 66%, rgba(255, 196, 166, 0.36) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 5px 16px rgba(1, 36, 31, 0.28),
+    0 1px 0 rgba(255, 255, 255, 0.92) inset,
+    0 -5px 12px rgba(53, 162, 143, 0.28) inset,
+    0 0 16px rgba(174, 255, 238, 0.2);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  will-change: left, width, transform;
+}
+
+.app-dock.lg-dock-ready > .lg-dock-lens.is-visible {
+  opacity: 1;
+  transition: opacity 0.28s ease;
+}
+
+.app-dock > .lg-dock-lens::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  background:
+    linear-gradient(112deg, rgba(255, 255, 255, 0.4) 0%, transparent 29%, transparent 62%, rgba(255, 192, 158, 0.3) 84%, rgba(148, 236, 220, 0.3) 100%);
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.app-dock.lg-dock-ready .app-dock__btn {
+  z-index: 2;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.app-dock.lg-dock-ready .app-dock__btn.is-active,
+.app-dock.lg-dock-ready .app-dock__btn.is-lg-peek {
+  color: #0f4f44 !important;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55) !important;
+}
+
+/* While a finger previews another tab, the old tab is already "inactive":
+   its text turns pale again so no dark label is left on the dark glass. */
+.app-dock.lg-dock-ready.is-lg-peeking .app-dock__btn.is-active:not(.is-lg-peek) {
+  color: rgba(220, 250, 242, 0.72) !important;
+  text-shadow: 0 1px 2px rgba(2, 41, 36, 0.26) !important;
+  transition-delay: 0.1s;
+}
+
+.app-dock.lg-dock-ready .app-dock__btn.is-active .icon {
+  animation: lg-optics-icon-settle 0.58s var(--lg-optics-spring) both;
+}
+
+.app-dock.lg-dock-ready .app-dock__btn:focus-visible {
+  outline: 2px solid #effffa;
+  outline-offset: -4px;
+  border-radius: 25px;
+}
+
+@keyframes lg-optics-icon-settle {
+  0% { transform: translateY(1px) scale(0.88); }
+  48% { transform: translateY(-2px) scale(1.15); }
+  76% { transform: translateY(-1px) scale(0.97); }
+  100% { transform: translateY(-1px) scale(1); }
+}
+
+/* ---------- 4 · Page-to-page fluid entrance ----------------------------------
+   JS marks the app with .is-lg-arriving for ~700 ms after a dock change, so
+   re-rendering search results does not replay the entrance each keystroke. */
+
+.app.is-lg-arriving #exploreView:not([hidden]),
+.app.is-lg-arriving #meView:not([hidden]) {
+  animation: lg-optics-page-in 0.6s var(--lg-optics-glide) both;
+}
+
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card {
+  animation: lg-optics-card-in 0.52s var(--lg-optics-glide) both;
+}
+
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(2) { animation-delay: 35ms; }
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(3) { animation-delay: 70ms; }
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(4) { animation-delay: 105ms; }
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(5) { animation-delay: 140ms; }
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(6) { animation-delay: 175ms; }
+.app.is-lg-arriving #exploreView:not([hidden]) .explore-card:nth-child(n+7) { animation-delay: 210ms; }
+
+.app.is-lg-arriving #meView:not([hidden]) > .me-profile,
+.app.is-lg-arriving #meView:not([hidden]) > .me-section {
+  animation: lg-optics-panel-in 0.65s var(--lg-optics-glide) 55ms both;
+}
+
+.app.is-lg-arriving #meView:not([hidden]) > .me-section:nth-of-type(2) {
+  animation-delay: 105ms;
+}
+
+.app.is-lg-arriving #meView:not([hidden]) > .me-section:nth-of-type(3) {
+  animation-delay: 155ms;
+}
+
+@keyframes lg-optics-page-in {
+  0% { opacity: 0; transform: translateY(14px) scale(0.988); filter: blur(7px); }
+  55% { opacity: 1; filter: blur(0); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+
+@keyframes lg-optics-card-in {
+  0% { opacity: 0; transform: translateY(18px) scale(0.975); filter: blur(5px); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+
+@keyframes lg-optics-panel-in {
+  0% { opacity: 0; transform: translateY(16px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- 5 · Breathing halo when the glass is pressed --------------------- */
+
+.primary-btn.lg-tactile.is-glass-pressed {
+  box-shadow:
+    0 0 0 5px rgba(150, 247, 228, 0.13),
+    0 14px 32px rgba(7, 72, 62, 0.27),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+.explore-card.lg-tactile.is-glass-pressed {
+  border-color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 0 0 4px rgba(154, 237, 222, 0.13),
+    0 15px 32px rgba(32, 88, 79, 0.16),
+    inset 0 1px 0 #fff;
+}
+
+.map-tool.lg-tactile.is-glass-pressed,
+.map-toggle.lg-tactile.is-glass-pressed,
+.app-dock .app-dock__btn.lg-tactile.is-glass-pressed {
+  box-shadow:
+    0 0 0 3px rgba(158, 245, 229, 0.17),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+/* ---------- 6 · Reduced motion & lightweight fallbacks ----------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .planner-card::after,
+  .map-wrap::after,
+  .app-dock::after,
+  .explore-card::after,
+  .me-list::after,
+  .location-card::after,
+  .picker::after,
+  .about::after,
+  .upd-card::after,
+  .app-toast::after {
+    animation: none;
+    background-position: 30% 0;
+  }
+
+  .app.is-lg-arriving #exploreView:not([hidden]),
+  .app.is-lg-arriving #meView:not([hidden]),
+  .app.is-lg-arriving #exploreView:not([hidden]) .explore-card,
+  .app.is-lg-arriving #meView:not([hidden]) > .me-profile,
+  .app.is-lg-arriving #meView:not([hidden]) > .me-section,
+  .app-dock.lg-dock-ready .app-dock__btn.is-active .icon {
+    animation: none;
+  }
+
+  .lg-tactile.is-glass-pressed {
+    scale: 0.97;
+  }
+
+  .app-dock > .lg-dock-lens {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .app-dock > .lg-dock-lens {
+    display: none;
+  }
+
+  .app-dock.lg-dock-ready .app-dock__btn.is-active {
+    outline: 2px solid ButtonText;
+    outline-offset: -3px;
+    color: ButtonText !important;
+    text-shadow: none !important;
+  }
+
+  .lg-tactile > .lg-specular {
+    display: none;
+  }
+}

@@ -92,6 +92,8 @@ jobs:
           test -f www/compass.css
           test -f www/js/compass.js
           test -f www/liquid-glass.css
+          test -f www/liquid-optics.css
+          test -f www/js/liquid-optics.js
           grep -q 'js/updater.js' www/index.html
           grep -q 'js/voice-guide.js' www/index.html
           grep -q 'app-ui.css' www/index.html
@@ -99,6 +101,8 @@ jobs:
           grep -q 'compass.css' www/index.html
           grep -q 'js/compass.js' www/index.html
           grep -q 'liquid-glass.css' www/index.html
+          grep -q 'liquid-optics.css' www/index.html
+          grep -q 'js/liquid-optics.js' www/index.html
           ls -lh www www/js
 
       - name: Add Android platform, updater plugin and 首义行 branding
@@ -123,6 +127,8 @@ jobs:
           test -f android/app/src/main/assets/public/compass.css
           test -f android/app/src/main/assets/public/js/compass.js
           test -f android/app/src/main/assets/public/liquid-glass.css
+          test -f android/app/src/main/assets/public/liquid-optics.css
+          test -f android/app/src/main/assets/public/js/liquid-optics.js
 
       - name: Prepare release keystore
         env:
@@ -187,6 +193,13 @@ jobs:
             ## 首义行 · 校园导航（Android） v${{ steps.meta.outputs.version }}
 
             武昌 / 嘉鱼双校区校园步行导航 + 图书馆、嘉鱼教学楼室内导览。室外地图与路线可离线使用。
+
+            ### v1.7.6 · Liquid Optics 动态光感
+
+            - **会流动的玻璃**：底栏选中态变成一枚跟随手指的透明透镜，按住其它页签时先滑过去预览，松手后以短促弹性延展落定；取消按压会回到原位。
+            - **光有了方向**：地图、路线规划卡、探索卡片与底栏的透明边缘添上克制的 1px 色散虹边与缓慢巡游的冷光；主按钮、地图按钮和卡片在悬停时出现跟随触点的局部高光，按下回弹、释放复原。
+            - **切换更有层次**：从首页切到探索或我的时，新页面轻浮清晰，探索卡片与我的面板依次入场，底栏透镜同步滑过；搜索输入不会反复重播。
+            - **轻量而克制**：纯离线 CSS 与 JavaScript 增强，不调用系统原生折射 API，不增加权限、SDK、定位或上传；系统开启“减少动态效果”时关闭巡游、弹簧与分层动画，仍保留静态玻璃与即时反馈。设计方向受开源项目 Glasmio 启发，首义行独立实现，不是其移植；原有路线、定位、手势、室内与更新功能全部保留。
 
             ### v1.7.5 · 液态玻璃界面
 
