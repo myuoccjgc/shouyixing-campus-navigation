@@ -1503,3 +1503,81 @@ body.is-app-navigating .app-toast {
     transition: none !important;
   }
 }
+
+/* ---------- 地图手势：缩放读数与指尖落点 ---------- */
+
+/* 只用一小枚会消失的读数确认倍率，不在地图上常驻工具栏或遮挡道路。 */
+.map-zoom-status {
+  position: absolute;
+  z-index: 9;
+  top: 27px;
+  left: 50%;
+  padding: 7px 13px;
+  color: #fffdf5;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  background: rgba(24, 62, 52, 0.92);
+  border: 1px solid rgba(255, 253, 245, 0.2);
+  border-radius: 999px;
+  box-shadow: 0 8px 20px rgba(13, 40, 31, 0.2);
+  opacity: 0;
+  transform: translate(-50%, -5px) scale(0.96);
+  transition: opacity 0.18s ease, transform 0.22s var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.map-zoom-status.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.map-wrap.is-pinching .campus-map {
+  cursor: zoom-in;
+}
+
+/* 同一列右侧操作使用一致的宽度、触控高度与节奏，短标签不再像散落的小贴纸。 */
+.map-tool,
+.map-toggle {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.map-tool:focus-visible,
+.map-toggle:focus-visible {
+  outline: 2px solid #1d647c;
+  outline-offset: 2px;
+}
+
+@media (max-width: 980px) {
+  .map-zoom-status {
+    top: 20px;
+    padding: 6px 12px;
+    font-size: 10.5px;
+  }
+
+  .map-wrap .map-toggle {
+    min-width: 108px;
+    height: 32px;
+    gap: 6px;
+    justify-content: center;
+    padding: 0 12px;
+    font-size: 10px;
+    letter-spacing: 0.03em;
+  }
+
+  .map-wrap #poiToggle { top: 62px; }
+  .map-wrap .map-toggle--indoor { top: 100px; }
+  .map-wrap .map-toggle--locate { top: 138px; }
+  .map-wrap .map-toggle--heading { top: 176px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-zoom-status {
+    transition: none;
+    transform: translate(-50%, 0);
+  }
+}

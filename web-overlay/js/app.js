@@ -69,6 +69,7 @@
     zoomInBtn: $('#zoomInBtn'),
     zoomOutBtn: $('#zoomOutBtn'),
     fitBtn: $('#fitBtn'),
+    zoomStatus: $('#mapZoomStatus'),
     poiToggle: $('#poiToggle'),
     locateBtn: $('#locateBtn'),
     scaleBar: $('#scaleBar'),
@@ -142,6 +143,10 @@
   let flowOffset = 0;
   let navRefitTimer = null;
   let tooltipPlaceId = null;
+  const mapPointers = new Map();
+  let pinchState = null;
+  let suppressMapClickUntil = 0;
+  let zoomStatusTimer = null;
   let orientationSession = 0;
   let orientationTracker = null;
   let orientationCleanup = null;
@@ -344,8 +349,8 @@
   }
 
   // 已知地图中心对应的屏幕位置，求相机中心。旋转后“上方”也跟着旋转，不能直接减屏幕坐标。
-  function anchoredCamera(worldX, worldY, screenX, screenY, targetScale) {
-    const offset = rotateVector(screenX - state.pane.w / 2, screenY - state.pane.h / 2, -currentRotation());
+  function anchoredCamera(worldX, worldY, screenX, screenY, targetScale, rotation = currentRotation()) {
+    const offset = rotateVector(screenX - state.pane.w / 2, screenY - state.pane.h / 2, -rotation);
     return { x: worldX - offset.x / targetScale, y: worldY - offset.y / targetScale };
   }
 
@@ -492,6 +497,20 @@
     applyView();
     suspendLiveCamera();
     hideTooltip();
+  }
+
+  function zoomLevelPercent() {
+    const fitScale = baseScale();
+    return Math.max(1, Math.round((scale() / Math.max(0.0001, fitScale)) * 100));
+  }
+
+  // 缩放后用短暂的百分比读数确认当前倍率；它只是视觉反馈，不进入读屏焦点。
+  function showZoomStatus(duration = 950) {
+    if (!els.zoomStatus) return;
+    els.zoomStatus.textContent = `缩放 ${zoomLevelPercent()}%`;
+    els.zoomStatus.classList.add('is-visible');
+    window.clearTimeout(zoomStatusTimer);
+    zoomStatusTimer = window.setTimeout(() => els.zoomStatus.classList.remove('is-visible'), duration);
   }
 
   function handleResize() {
@@ -2728,7 +2747,7 @@
     state.navActive = false;
     clearOrientationForNavigation();
     state.navIndex = 0;
-    state.drag = null;
+    resetMapGestures();
     els.app.classList.remove('is-navigating');
     document.body.classList.remove('nav-lock');
     els.planView.hidden = false;
@@ -2954,9 +2973,27 @@
   function onSvgPointerDown(event) {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target && target.closest('.poi-marker, .pin-group, .building.is-place')) return;
+    const onPlace = Boolean(target && target.closest('.poi-marker, .pin-group, .building.is-place'));
+    // 鼠标保留原行为：按下地点即留给 click；触摸时仍记录第一指，
+    // 这样一指落在地点上、另一指随后落下也能立刻进入双指缩放。
+    if (onPlace && event.pointerType === 'mouse') return;
+    if (mapPointers.has(event.pointerId)) return;
+    const firstPointer = mapPointers.size === 1 ? mapPointers.values().next().value : null;
+    if (mapPointers.size && (!firstPointer || firstPointer.pointerType !== 'touch' || event.pointerType !== 'touch')) return;
+    mapPointers.set(event.pointerId, {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType || 'mouse',
+      clientX: event.clientX,
+      clientY: event.clientY
+    });
+    try { els.svg.setPointerCapture(event.pointerId); } catch (caught) { /* 忽略不支持的指针 */ }
+    if (mapPointers.size === 2) {
+      beginPinchGesture();
+      return;
+    }
     state.drag = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType || 'mouse',
       startX: event.clientX,
       startY: event.clientY,
       viewX: state.view.x,
@@ -2964,10 +3001,106 @@
       rotation: currentRotation(),
       moved: false
     };
-    try { els.svg.setPointerCapture(event.pointerId); } catch (caught) { /* 忽略不支持的指针 */ }
+  }
+
+  function beginPinchGesture() {
+    const points = Array.from(mapPointers.values());
+    if (points.length !== 2) return;
+    refreshPane();
+    const rect = els.mapWrap.getBoundingClientRect();
+    const a = { x: points[0].clientX - rect.left, y: points[0].clientY - rect.top };
+    const b = { x: points[1].clientX - rect.left, y: points[1].clientY - rect.top };
+    const midX = (a.x + b.x) / 2;
+    const midY = (a.y + b.y) / 2;
+    const distance = Math.hypot(b.x - a.x, b.y - a.y);
+    const basePinchScale = scale();
+    const rotation = currentRotation();
+    // 记下双指中点下的同一世界坐标；之后不论放大、缩小还是双指一起平移，
+    // 都让这个点贴着新的中点，画面就不会在指缝间滑动。
+    const offset = rotateVector(midX - state.pane.w / 2, midY - state.pane.h / 2, -rotation);
+    const camera = cameraCenter();
+    pinchState = {
+      baseScale: basePinchScale,
+      rotation,
+      startDistance: Math.max(distance, 12),
+      anchorX: camera.x + offset.x / basePinchScale,
+      anchorY: camera.y + offset.y / basePinchScale
+    };
+    state.drag = null;
+    els.mapWrap.classList.remove('is-dragging');
+    els.mapWrap.classList.add('is-pinching');
+    suppressMapClickUntil = performance.now() + 500;
+    hideTooltip();
+    closePopover(false);
+    // 双指操作等同于轻拖地图：立刻停住实时跟随和朝向旋转，不在手势中抢回相机。
+    suspendLiveCamera();
+  }
+
+  function updatePinchGesture() {
+    if (!pinchState || mapPointers.size !== 2) return;
+    const points = Array.from(mapPointers.values());
+    const rect = els.mapWrap.getBoundingClientRect();
+    const a = { x: points[0].clientX - rect.left, y: points[0].clientY - rect.top };
+    const b = { x: points[1].clientX - rect.left, y: points[1].clientY - rect.top };
+    const distance = Math.hypot(b.x - a.x, b.y - a.y);
+    if (distance < 0.5) return;
+    const targetScale = clamp(pinchState.baseScale * distance / pinchState.startDistance, minScale(), maxScale());
+    const nextW = state.pane.w / targetScale;
+    const nextH = state.pane.h / targetScale;
+    const nextCamera = anchoredCamera(
+      pinchState.anchorX, pinchState.anchorY,
+      (a.x + b.x) / 2, (a.y + b.y) / 2,
+      targetScale, pinchState.rotation
+    );
+    state.view = { x: nextCamera.x - nextW / 2, y: nextCamera.y - nextH / 2, w: nextW, h: nextH };
+    state.viewMode = 'free';
+    applyView();
+    showZoomStatus(1200);
+    suppressMapClickUntil = performance.now() + 500;
+  }
+
+  function finishPinchGesture(remainingId = null) {
+    pinchState = null;
+    els.mapWrap.classList.remove('is-pinching');
+    if (remainingId != null && mapPointers.has(remainingId)) {
+      // 先抬起一指时不结束手势：剩下那指从当前位置无缝继续拖动。
+      const remaining = mapPointers.get(remainingId);
+      state.drag = {
+        pointerId: remaining.pointerId,
+        pointerType: remaining.pointerType,
+        startX: remaining.clientX,
+        startY: remaining.clientY,
+        viewX: state.view.x,
+        viewY: state.view.y,
+        rotation: currentRotation(),
+        moved: false
+      };
+    } else {
+      state.drag = null;
+    }
+  }
+
+  function resetMapGestures(suppressClick = false) {
+    for (const pointerId of mapPointers.keys()) {
+      try { els.svg.releasePointerCapture(pointerId); } catch (caught) { /* 忽略已结束的指针 */ }
+    }
+    mapPointers.clear();
+    pinchState = null;
+    state.drag = null;
+    els.mapWrap.classList.remove('is-dragging', 'is-pinching');
+    if (suppressClick) suppressMapClickUntil = performance.now() + 500;
   }
 
   function onSvgPointerMove(event) {
+    const tracked = mapPointers.get(event.pointerId);
+    if (tracked) {
+      tracked.clientX = event.clientX;
+      tracked.clientY = event.clientY;
+    }
+    if (pinchState) {
+      if (tracked) updatePinchGesture();
+      return;
+    }
     if (state.drag) {
       if (event.pointerId !== state.drag.pointerId) return;
       const dx = event.clientX - state.drag.startX;
@@ -2982,6 +3115,7 @@
       }
       state.drag.moved = true;
       els.mapWrap.classList.add('is-dragging');
+      suppressMapClickUntil = performance.now() + 500;
       hideTooltip();
       closePopover(false);
       const wrapRect = els.mapWrap.getBoundingClientRect();
@@ -2993,6 +3127,8 @@
       applyView();
       return;
     }
+    // 只有悬停在桌面端才有意义；触摸抬手后的残留 move 不应留下悬浮提示。
+    if (event.pointerType !== 'mouse') return;
     const hit = svgTargetPlace(event.target);
     if (hit) {
       const place = PLACE.get(hit.placeId);
@@ -3002,14 +3138,32 @@
     }
   }
 
-  function endSvgDrag(event, cancelled = false) {
-    if (!state.drag) return;
-    if (event && event.pointerId !== state.drag.pointerId) return;
+  function onSvgPointerUp(event, cancelled = false) {
+    if (cancelled) {
+      resetMapGestures(true);
+      return;
+    }
+    const tracked = mapPointers.get(event.pointerId);
+    if (tracked) {
+      mapPointers.delete(event.pointerId);
+      try { els.svg.releasePointerCapture(event.pointerId); } catch (caught) { /* 忽略 */ }
+    }
+    if (pinchState) {
+      if (!tracked) return;
+      suppressMapClickUntil = performance.now() + 500;
+      const remaining = mapPointers.size === 1 ? mapPointers.keys().next().value : null;
+      finishPinchGesture(remaining);
+      return;
+    }
+    if (!state.drag || event.pointerId !== state.drag.pointerId) return;
     const drag = state.drag;
     state.drag = null;
     els.mapWrap.classList.remove('is-dragging');
-    try { els.svg.releasePointerCapture(drag.pointerId); } catch (caught) { /* 忽略 */ }
-    if (!cancelled && !drag.moved) closePopover(false);
+    if (drag.moved) {
+      suppressMapClickUntil = performance.now() + (drag.pointerType === 'touch' ? 500 : 120);
+    } else if (!cancelled) {
+      closePopover(false);
+    }
   }
 
   function onSvgWheel(event) {
@@ -3038,6 +3192,7 @@
     };
     state.viewMode = 'free';
     applyView();
+    showZoomStatus();
     suspendLiveCamera();
     hideTooltip();
   }
@@ -3188,6 +3343,11 @@
     });
 
     els.svg.addEventListener('click', (event) => {
+      if (performance.now() < suppressMapClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const hit = svgTargetPlace(event.target);
       if (hit) showPopover(hit.placeId, hit.hit, true);
     });
@@ -3200,13 +3360,19 @@
     });
     els.svg.addEventListener('pointerdown', onSvgPointerDown);
     els.svg.addEventListener('pointermove', onSvgPointerMove);
-    els.svg.addEventListener('pointerup', (event) => endSvgDrag(event, false));
-    els.svg.addEventListener('pointercancel', (event) => endSvgDrag(event, true));
-    els.svg.addEventListener('pointerleave', () => { if (!state.drag) hideTooltip(); });
+    els.svg.addEventListener('pointerup', (event) => onSvgPointerUp(event, false));
+    els.svg.addEventListener('pointercancel', (event) => onSvgPointerUp(event, true));
+    els.svg.addEventListener('pointerleave', () => { if (!state.drag && !pinchState) hideTooltip(); });
     els.svg.addEventListener('wheel', onSvgWheel, { passive: false });
+    window.addEventListener('blur', () => {
+      if (mapPointers.size || pinchState || state.drag) resetMapGestures(true);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && (mapPointers.size || pinchState || state.drag)) resetMapGestures(true);
+    });
 
-    els.zoomInBtn.addEventListener('click', () => zoomAroundCenter(1.25));
-    els.zoomOutBtn.addEventListener('click', () => zoomAroundCenter(0.8));
+    els.zoomInBtn.addEventListener('click', () => { zoomAroundCenter(1.25); showZoomStatus(); });
+    els.zoomOutBtn.addEventListener('click', () => { zoomAroundCenter(0.8); showZoomStatus(); });
     els.fitBtn.addEventListener('click', () => {
       hideTooltip();
       if (state.navActive) {
@@ -3219,6 +3385,7 @@
         refitNavigationView();
         if (state.live.tracker) setLive('已让地图重新跟随你的位置。');
       } else fitAllView();
+      showZoomStatus();
     });
     els.poiToggle.addEventListener('click', () => {
       state.showPois = !state.showPois;
