@@ -91,12 +91,14 @@ jobs:
           test -f www/js/app-ui.js
           test -f www/compass.css
           test -f www/js/compass.js
+          test -f www/liquid-glass.css
           grep -q 'js/updater.js' www/index.html
           grep -q 'js/voice-guide.js' www/index.html
           grep -q 'app-ui.css' www/index.html
           grep -q 'js/app-ui.js' www/index.html
           grep -q 'compass.css' www/index.html
           grep -q 'js/compass.js' www/index.html
+          grep -q 'liquid-glass.css' www/index.html
           ls -lh www www/js
 
       - name: Add Android platform, updater plugin and 首义行 branding
@@ -120,6 +122,7 @@ jobs:
           test -f android/app/src/main/assets/public/js/app-ui.js
           test -f android/app/src/main/assets/public/compass.css
           test -f android/app/src/main/assets/public/js/compass.js
+          test -f android/app/src/main/assets/public/liquid-glass.css
 
       - name: Prepare release keystore
         env:
@@ -184,6 +187,12 @@ jobs:
             ## 首义行 · 校园导航（Android） v${{ steps.meta.outputs.version }}
 
             武昌 / 嘉鱼双校区校园步行导航 + 图书馆、嘉鱼教学楼室内导览。室外地图与路线可离线使用。
+
+            ### v1.7.5 · 液态玻璃界面
+
+            - **灵动磨砂玻璃**：首页、探索、我的、地图浮控、底栏、定位卡、实时跟随 HUD、室内导览与弹窗统一切换为半透明液态玻璃材质，用冷白高光描边与柔和浅阴影分层。
+            - **晨雾环境光**：底层薄荷、蜜桃橙、天青与嫩黄光场缓慢流动，深青墨迹保持正文清晰；地图区域、建筑、路线与图例仍保留原语义色，离线可用，不新增权限或依赖，只重绘外观。
+            - **原有能力不变**：双指缩放仍按指缝锚定，单指拖拽、导航、定位、实时跟随、语音＋震动、朝向跟随与自动更新全部保留，布局和触控坐标不被皮肤影响。
 
             ### v1.7.4 · 手机双指缩放与更顺手的触控操作
 
